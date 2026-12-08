@@ -1,4 +1,5 @@
 # Copyright: 2010 MoinMoin:ValentinJaniaut
+# Copyright: 2026 Günter Milde
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -9,136 +10,175 @@ Convert an XHTML document into an internal document tree.
 TODO: add support for style.
 """
 
-import re
+from __future__ import annotations
 
-from flask import flash
+from typing import Any, Final, TYPE_CHECKING
+
+import re
 
 from emeraldtree import ElementTree as ET
 from emeraldtree.html import HTML
 
 from markupsafe import escape
 
+from moin.converters.base import ConverterBase
 from moin.i18n import _
+from moin.log import getLogger
 from moin.utils.iri import Iri
-from moin.utils.tree import html, moin_page, xlink, xml
 from moin.utils.mime import Type, type_moin_document
+from moin.utils.tree import html, moin_page, xlink, xml
 
 from . import default_registry
-from ._util import allowed_uri_scheme, decode_data, normalize_split_text
+from ._util import decode_data, normalize_split_text, sanitise_uri_scheme
 
-from moin import log
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
-class NoDupsFlash:
+class HtmlTags:
     """
-    Issue flash messages for unsupported HTML tags; but do not create duplicate messages.
-    """
-
-    def __init__(self):
-        self.messages = set()
-
-    def log(self, message, category):
-        if message not in self.messages:
-            self.messages.add(message)
-            try:
-                flash(message, category)
-            except RuntimeError:  # CLI call has no valid request context
-                pass
-
-
-class Converter:
-    """
-    Convert HTML -> .x.moin.document.
+    Common definitions for HTML and Markdown converters.
     """
 
     # Namespace of our input data
-    html_namespace = {html.namespace: "xhtml"}
+    html_namespace: Final = {html.namespace: "xhtml"}
 
     # HTML tags which can be converted directly to the moin_page namespace
-    symmetric_tags = {"div", "p", "strong", "code", "quote", "blockquote", "span"}
+    symmetric_tags: Final = {
+        "aside",
+        "blockquote",
+        "code",
+        "del",
+        "div",
+        "figure",
+        "figcaption",
+        "ins",
+        "kbd",
+        "p",
+        "s",
+        "samp",
+        "strong",
+        "sub",
+        "sup",
+        "u",
+    }
 
     # HTML tags that define a list; except dl, which is a little bit different
-    list_tags = {"ul", "dir", "ol"}
+    list_tags: Final = {"ul", "dir", "ol"}
 
-    # HTML tags that can be converted without attributes into a different DOM tag
-    simple_tags = {  # Emphasis
+    # HTML tags with a matching but differently named Moinpage DOM tag
+    simple_tags = {
+        # Inline text markup (text level semantics)
         "em": moin_page.emphasis,
-        "i": moin_page.emphasis,
-        # Strong
-        "b": moin_page.strong,
-        "strong": moin_page.strong,
+        "b": moin_page.strong,  # highlight key words without marking them up as important
+        "q": moin_page.quote,
+        "strike": moin_page.s,  # obsolete
+        "br": moin_page.line_break,
         # Code and Blockcode
         "pre": moin_page.blockcode,
-        "tt": moin_page.code,
-        "samp": moin_page.code,
+        "tt": moin_page.literal,  # deprecated, output as <span class="monospaced">
         # Lists
         "dt": moin_page.list_item_label,
         "dd": moin_page.list_item_body,
-        # TODO: Some tags related to tables can also be simplified
+        # Tables -- table, th, and td require special processing
+        "thead": moin_page.table_header,
+        "tfoot": moin_page.table_footer,
+        "tbody": moin_page.table_body,
+        "tr": moin_page.table_row,
     }
 
-    # HTML tags that do not have equivalents in the DOM tree
-    # But we keep the information using a <span> element
-    inline_tags = {"abbr", "acronym", "address", "dfn", "kbd"}
+    # HTML tags that do not have equivalents in the Moinpage DOM tree
+    # we use a more generic element and store the original tag
+    # e.g. <cite> → <emphasis html-tag="cite">
+    indirect_tags: Final = {
+        "abbr": moin_page.span,  # abbreviation
+        "address": moin_page.div,  # contact info
+        "cite": moin_page.emphasis,  # title of a creative work
+        "dfn": moin_page.emphasis,  # defining instance of a term
+        "i": moin_page.emphasis,  # alternate voice
+        "mark": moin_page.u,  # marked or highlighted for reference purposes
+        "small": moin_page.span,  # side comment (small print)
+        "var": moin_page.emphasis,  # variable
+    }
 
     # HTML tags that are completely ignored by our converter.
-    # We do not even process children of these elements.
-    ignored_tags = {
-        "applet",
-        "area",
-        "button",
-        "caption",
-        "center",
-        "fieldset",
-        "form",
-        "frame",
-        "frameset",
-        "head",
-        "iframe",
-        "input",
-        "isindex",
-        "label",
-        "legend",
+    # Deprecated/obsolete tags and tags not suited for wiki content
+    # We do not even process children of these elements, a warning is given.
+    ignored_tags: Final = {
+        "applet",  # embedded applet, not supported in HTML5
+        "area",  # image map
+        "button",  # web form
+        "caption",  # TODO support table captions
+        "fieldset",  # web form
+        "form",  # web form
+        "frame",  # deprecated
+        "frameset",  # deprecated
+        "head",  # document meta-data
+        "iframe",  # transclusions (nested browsing context)
+        "input",  # web form
+        "isindex",  # only in <head>, deprecated, obsolete
+        "label",  # web form
+        "legend",  # web form
         "link",
-        "map",
-        "menu",
-        "noframes",
-        "noscript",
-        "optgroup",
-        "option",
-        "param",
-        "script",
-        "select",
-        "style",
-        "textarea",
-        "title",
-        "var",
+        "map",  # image map
+        "menu",  # TODO: map to <ul>?
+        "noframes",  # TODO: ignore but process children?
+        "noscript",  # TODO: ignore but process children?
+        "optgroup",  # web form
+        "option",  # web form
+        "param",  # object parameter, deprecated
+        "script",  # insecure!
+        "select",  # web form
+        "style",  # CSS style rules, only in <head> (which we ignore)
+        "textarea",  # web form
+        "title",  # metadata title
     }
 
     # standard_attributes are html attributes which are used
     # directly in the DOM tree, without any conversion
-    standard_attributes = {"title", "class", "style", "alt"}
+    standard_attributes: Final = {"title", "class", "style", "alt"}
 
-    # Regular expression to detect an html heading tag
+    # Regular expression to detect a html heading tag
     heading_re = re.compile("h[1-6]")
 
     # Store the Base URL for all the URL of the document
     base_url = ""
 
+    def new(self, tag, attrib, children):
+        """
+        Return a new element for the DOM Tree
+        """
+        return ET.Element(tag, attrib=attrib, children=children)
+
+    def new_copy(self, tag, element, attrib):
+        """
+        Function to copy one element to the DOM Tree.
+
+        It first converts the child of the element,
+        and the element itself.
+        """
+        attrib_new = self.convert_attributes(element)
+        attrib.update(attrib_new)
+        children = self.do_children(element)
+        return self.new(tag, attrib, children)
+
+
+class Converter(ConverterBase, HtmlTags):
+    """
+    Convert HTML -> .x.moin.document.
+    """
+
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, data, contenttype=None, arguments=None):
+    def __call__(self, data: Any, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
         """
-        Function called by the converter to process the
-        conversion.
-
-        TODO: Add support for different arguments
+        Function called by the converter to process the conversion.
         """
-        self.no_dups_flash = NoDupsFlash()
 
         text = decode_data(data, contenttype)
         # data cleanup is not needed by html_out, but is needed by moinwiki_out; CKEditor adds unwanted \n\t
@@ -204,24 +244,6 @@ class Converter:
                 new.append(child)
         return new
 
-    def new(self, tag, attrib, children):
-        """
-        Return a new element for the DOM Tree
-        """
-        return ET.Element(tag, attrib=attrib, children=children)
-
-    def new_copy(self, tag, element, attrib):
-        """
-        Function to copy one element to the DOM Tree.
-
-        It first converts the child of the element,
-        and the element itself.
-        """
-        attrib_new = self.convert_attributes(element)
-        attrib.update(attrib_new)
-        children = self.do_children(element)
-        return self.new(tag, attrib, children)
-
     def new_copy_symmetric(self, element, attrib):
         """
         Create a new QName, with the same tag of the element,
@@ -231,6 +253,15 @@ class Converter:
         """
         tag = ET.QName(element.tag.name, moin_page)
         return self.new_copy(tag, element, attrib)
+
+    def new_copy_indirect(self, element):
+        """
+        Return a "close match" base-element with the original tag as class value.
+        """
+        tagname = element.tag.name
+        element_type = self.indirect_tags[tagname]
+        attrib = {moin_page("html-tag"): tagname}
+        return self.new_copy(element_type, element, attrib)
 
     def convert_attributes(self, element):
         result = {}
@@ -272,19 +303,19 @@ class Converter:
         if element.tag.name in self.symmetric_tags:
             return self.new_copy_symmetric(element, attrib={})
 
-        # Our element is enough simple to just change the tag name
+        # Our element is simple enough to just change the tag name
         if element.tag.name in self.simple_tags:
             return self.new_copy(self.simple_tags[element.tag.name], element, attrib={})
 
-        # Our element define a list
+        # We convert our element to a "close match" with class attribute
+        if element.tag.name in self.indirect_tags:
+            return self.new_copy_indirect(element)
+
+        # Our element defines a list
         if element.tag.name in self.list_tags:
             return self.visit_xhtml_list(element)
 
-        # We convert our element as a span tag with element attribute
-        if element.tag.name in self.inline_tags:
-            return self.visit_xhtml_inline(element)
-
-        # We have an heading tag
+        # We have a heading tag
         if self.heading_re.match(element.tag.name):
             return self.visit_xhtml_heading(element)
 
@@ -294,22 +325,21 @@ class Converter:
         if method:
             return method(element)
 
-        # We should ignore this tag
+        # We should ignore this tag and its content
         if element.tag.name in self.ignored_tags:
             # tell user output from obsolete tags like "center" is suppressed
             msg = _("Tag '{invalid_tag}' is not supported; all tag contents are discarded.").format(
                 invalid_tag=element.tag.name
             )
-            self.no_dups_flash.log(msg, "info")
-            logging.debug(f"WARNING : Ignored tag : {element.tag.name}")
+            self.log(msg, "info")
+            logger.debug(f"WARNING : Ignored tag : {element.tag.name}")
             return
 
         # Otherwise we process children of the unknown element
         msg = _("Tag '{invalid_tag}' is not known; tag ignored but children are processed.").format(
             invalid_tag=element.tag.name
         )
-        self.no_dups_flash.log(msg, "info")
-        logging.debug(f"WARNING : Unknown tag : {element.tag.name}")
+        self.log(msg, "info")
         return self.do_children(element)
 
     # TODO: if this is useful, it should be documented. Normally <BASE..> tags are in <HEAD> and
@@ -333,77 +363,24 @@ class Converter:
         ret = self.new_copy(moin_page.h, element, attrib)
         return ret
 
-    def visit_xhtml_br(self, element):
-        """
-        <br /> --> <line-break />
-        """
-        return moin_page.line_break()
+    def visit_xhtml_acronym(self, element):
+        # in HTML5, <acronym> is deprecated in favour of <abbr>
+        attrib = {moin_page("html-tag"): "abbr"}
+        return self.new_copy(moin_page.span, element, attrib)
 
     def visit_xhtml_big(self, element):
         """
-        <big>Text</big> --> <span font-size=120%>Text</span>
+        <big>Text</big> --> <span html:class="moin-big">Text</span>
         """
-        key = moin_page("font-size")
-        attrib = {}
-        attrib[key] = "120%"
+        attrib = {html.class_: "moin-big"}
         return self.new_copy(moin_page.span, element, attrib)
 
-    def visit_xhtml_small(self, element):
+    def visit_xhtml_center(self, element):
         """
-        <small>Text</small> --> <span font-size=85%>Text</span>
+        <center>Text</center> --> <div html:class="centered">Text</div>
         """
-        key = moin_page("font-size")
-        attrib = {}
-        attrib[key] = "85%"
-        return self.new_copy(moin_page.span, element, attrib)
-
-    def visit_xhtml_sub(self, element):
-        """
-        <sub>Text</sub> --> <span base-line-shift="sub">Text</span>
-        """
-        key = moin_page("baseline-shift")
-        attrib = {}
-        attrib[key] = "sub"
-        return self.new_copy(moin_page.span, element, attrib)
-
-    def visit_xhtml_sup(self, element):
-        """
-        <sup>Text</sup> --> <span base-line-shift="super">Text</span>
-        """
-        key = moin_page("baseline-shift")
-        attrib = {}
-        attrib[key] = "super"
-        return self.new_copy(moin_page.span, element, attrib)
-
-    def visit_xhtml_u(self, element):
-        """
-        <u>Text</u> --> <u>Text</u>
-        """
-        return self.new_copy(moin_page.u, element, {})
-
-    def visit_xhtml_ins(self, element):
-        """
-        <ins>Text</ins> --> <ins>Text</ins>
-        """
-        return self.new_copy(moin_page.ins, element, {})
-
-    def visit_xhtml_del(self, element):
-        """
-        <del>Text</del> --> <del>Text</del>
-        """
-        return self.new_copy(moin_page.del_, element, {})
-
-    def visit_xhtml_s(self, element):
-        """
-        <s>Text</s> --> <s>Text</s>
-        """
-        return self.new_copy(moin_page.s, element, {})
-
-    def visit_xhtml_strike(self, element):
-        """
-        <strike>Text</strike> --> <s>Text</s>  # strike is not a valid tag in html5
-        """
-        return self.new_copy(moin_page.s, element, {})
+        attrib = {html.class_: "center"}
+        return self.new_copy(moin_page.div, element, attrib)
 
     def visit_xhtml_hr(self, element, min_class="moin-hr1", max_class="moin-hr6", default_class="moin-hr3"):
         """
@@ -418,51 +395,41 @@ class Converter:
         """
         <a href="URI">Text</a> --> <a xlink:href="URI">Text</a>
         """
-        key = xlink("href")
         attrib = {}
         if element.attrib.get("title"):
             attrib[html.title_] = element.attrib.get("title")
         href = element.get(html.href)
-        if self.base_url:
-            href = "".join([self.base_url, href])
-        if allowed_uri_scheme(href):
-            iri = Iri(href)
-        else:
-            # invalid uri schemes like:
-            # <p><a href="javascript:alert('hi')">Test</a></p> are converted to: <p><javascript:alert('hi')"</p>
-            return href
-        if iri.scheme is None:
-            iri.scheme = "wiki.local"
-        attrib[key] = iri
+        if href is not None:
+            if self.base_url:
+                href = "".join([self.base_url, href])
+            # ensure a safe scheme, fall back to wiki-internal reference:
+            attrib[xlink.href] = sanitise_uri_scheme(href)
         return self.new_copy(moin_page.a, element, attrib)
 
     def visit_xhtml_img(self, element):
         """
         <img src="URI" /> --> <object xlink:href="URI />
         """
-        key = xlink("href")
         attrib = self.convert_attributes(element)
         # adding type_ attrib makes html_out create an image tag rather than an object tag
         attrib[moin_page.type_] = "image/"
         if self.base_url:
-            attrib[key] = "".join([self.base_url, element.get(html.src)])
+            uri = "".join([self.base_url, element.get(html.src)])
         else:
-            attrib[key] = element.get(html.src)
+            uri = element.get(html.src)
+        attrib[xlink.href] = Iri(uri)
         return moin_page.object(attrib)
 
     def visit_xhtml_object(self, element):
         """
         <object data="href"></object> --> <object xlink="href" />
         """
-        key = xlink("href")
         attrib = {}
         if self.base_url:
-            attrib[key] = "".join([self.base_url, element.get(html.data)])
+            uri = "".join([self.base_url, element.get(html.data)])
         else:
-            attrib[key] = element.get(html.data)
-
-        # Convert the href attribute into unicode
-        attrib[key] = str(attrib[key])
+            uri = element.get(html.data)
+        attrib[xlink.href] = Iri(uri)
         return moin_page.object(attrib)
 
     def visit_xhtml_audio(self, element):
@@ -470,7 +437,7 @@ class Converter:
         <audio src="URI" /> --> <audio xlink:href="URI />
         """
         attrib = {}
-        key = xlink("href")
+        key = xlink.href
         if self.base_url:
             attrib[key] = "".join([self.base_url, element.get(html.src)])
         else:
@@ -487,7 +454,7 @@ class Converter:
         <video src="URI" /> --> <video xlink:href="URI />
         """
         attrib = {}
-        key = xlink("href")
+        key = xlink.href
         if self.base_url:
             attrib[key] = "".join([self.base_url, element.get(html.src)])
         else:
@@ -498,16 +465,6 @@ class Converter:
             if key.name == "id":
                 attrib[xml("id")] = value
         return moin_page.video(attrib)
-
-    def visit_xhtml_inline(self, element):
-        """
-        For some specific inline tags (defined in inline_tags)
-        We just return <span element="tag.name">
-        """
-        key = html("class")
-        attrib = {}
-        attrib[key] = "".join(["html-", element.tag.name])
-        return self.new_copy(moin_page.span, element, attrib)
 
     def visit_xhtml_list(self, element):
         """
@@ -533,11 +490,8 @@ class Converter:
         # We will define the appropriate attribute
         # according to the type of the list
         attrib = self.convert_attributes(element)
-        if element.tag.name == "ul" or element.tag.name == "dir":
-            attrib[moin_page("item-label-generate")] = "unordered"
-        elif element.tag.name == "ol":
+        if element.tag.name == "ol":
             attrib[moin_page("item-label-generate")] = "ordered"
-
             # We check which kind of style we have
             style = element.get(html.type)
             if "A" == style:
@@ -548,6 +502,8 @@ class Converter:
                 attrib[moin_page("list-style-type")] = "lower-alpha"
             elif "i" == style:
                 attrib[moin_page("list-style-type")] = "lower-roman"
+        else:
+            attrib[moin_page("item-label-generate")] = "unordered"
 
         # we should not have any strings in the child
         list_items = []
@@ -629,6 +585,13 @@ class Converter:
         list_item_body = ET.Element(moin_page.list_item_body, attrib={}, children=self.do_children(element))
         return ET.Element(moin_page.list_item, attrib={}, children=[list_item_body])
 
+    def visit_xhtml_span(self, element):
+        element_type = moin_page.span
+        html_class = element.get(html.class_, "")
+        if "monospaced" in html_class:
+            element_type = moin_page.literal
+        return self.new_copy(element_type, element, attrib={})
+
     def visit_xhtml_table(self, element):
         attrib = self.convert_attributes(element)
         # we should not have any strings in the child
@@ -643,20 +606,9 @@ class Converter:
                 list_table_elements.extend(r)
         return ET.Element(moin_page.table, attrib=attrib, children=list_table_elements)
 
+    # TODO: caption is currently in `ignored_tags`!
     def visit_xhtml_caption(self, element):
         return self.new_copy(moin_page.caption, element, attrib={})
-
-    def visit_xhtml_thead(self, element):
-        return self.new_copy(moin_page.table_header, element, attrib={})
-
-    def visit_xhtml_tfoot(self, element):
-        return self.new_copy(moin_page.table_footer, element, attrib={})
-
-    def visit_xhtml_tbody(self, element):
-        return self.new_copy(moin_page.table_body, element, attrib={})
-
-    def visit_xhtml_tr(self, element):
-        return self.new_copy(moin_page.table_row, element, attrib={})
 
     def visit_xhtml_td(self, element):
         attrib = self.rowspan_colspan(element)

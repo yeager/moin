@@ -1,10 +1,10 @@
 {% extends theme("show.html") %}
 {% import theme("blog/utils.html") as blog_utils with context %}
-{% import "utils.html" as utils %}
+{% import "utils.html" as utils with context %}
 {% import "itemviews.html" as itemviews with context %}
 
 {% if blog_item %}
-    {% set blog_header = blog_item.content._render_data()|safe %}
+    {% set blog_header = blog_item.content.render_data()|safe %}
     {% set blog_name = blog_item.name %}
     {% set supertags = blog_item.meta['supertags'] %}
 {% endif %}

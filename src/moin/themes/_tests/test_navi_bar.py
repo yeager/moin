@@ -6,36 +6,35 @@
 MoinMoin - Tests for the navigation bar
 """
 
-
-from flask import current_app as app
-
-from moin._tests import wikiconfig
-from moin.themes import ThemeSupport
-from moin import themes
-
 import pytest
 
+from moin import current_app, themes
+from moin.themes import ThemeSupport
 
+from moin._tests import wikiconfig
+
+
+@pytest.mark.usefixtures("_req_ctx")
 class TestNaviBar:
     @pytest.fixture
     def cfg(self):
         class Config(wikiconfig.Config):
-            interwiki_map = dict(Self="http://localhost:8080/", MoinMoin="http://moinmo.in/")
+            interwiki_map = dict(Self="http://localhost:8080/", MoinMoin="https://moinmo.in/")
 
         return Config
 
     @pytest.fixture
     def theme(self):
-        return ThemeSupport(app.cfg)
+        return ThemeSupport(current_app.cfg)
 
     def test_split_navilink(self, theme):
         tests = [
             # (navilink, (href, text, interwiki)),
             ("ItemName", ("/ItemName", "ItemName", "")),
             ("[[ItemName|LinkText]]", ("/ItemName", "LinkText", "")),
-            ("MoinMoin/ItemName", ("http://moinmo.in/ItemName", "ItemName", "MoinMoin")),
-            ("[[MoinMoin/ItemName|LinkText]]", ("http://moinmo.in/ItemName", "LinkText", "MoinMoin")),
-            ("[[wiki:MoinMoin/ItemName|LinkText]]", ("http://moinmo.in/ItemName", "LinkText", "MoinMoin")),
+            ("MoinMoin/ItemName", ("https://moinmo.in/ItemName", "ItemName", "MoinMoin")),
+            ("[[MoinMoin/ItemName|LinkText]]", ("https://moinmo.in/ItemName", "LinkText", "MoinMoin")),
+            ("[[wiki:MoinMoin/ItemName|LinkText]]", ("https://moinmo.in/ItemName", "LinkText", "MoinMoin")),
             ("http://example.org/", ("http://example.org/", "http://example.org/", "")),
             ("[[http://example.org/|LinkText]]", ("http://example.org/", "LinkText", "")),
         ]

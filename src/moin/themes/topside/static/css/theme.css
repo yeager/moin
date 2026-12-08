@@ -13,7 +13,8 @@ html { font-size: 1em; min-height: 100%; position: relative; }
 #moin-content { padding-bottom: 8em; }
 #moin-content, #moin-footer { box-sizing: border-box; max-width: 1200px; }
 h1,
-.moin-pagetitle { text-align: center; }
+.moin-pagetitle,
+h1 + p.moin-subheading { text-align: center; }
 
 a { text-decoration: none; color: #1409B9; }
 a:hover { text-decoration: underline; }
@@ -42,16 +43,15 @@ ul.moin-breadcrumb li { position: relative; display: inline-block; }
 ul.moin-breadcrumb li:hover ul.moin-alias { display: block; }
 ul.moin-breadcrumb li i { color: #1409b9; }
 ul.moin-breadcrumb li i.moin-tiny { font-size: .5em; }
-ul.moin-breadcrumb li ul.moin-alias { display: none; padding: 0; margin: 0; margin-bottom: 4px; }
-ul.moin-breadcrumb li ul.moin-alias { background-color: #e6f2fe; border: 1px solid #00417f; border-radius: 6px; }
-ul.moin-breadcrumb li ul.moin-alias { position: absolute; left: 1.5em; bottom: .8em; z-index: 20; }
+ul.moin-breadcrumb li ul.moin-alias { display: none; padding: 0; margin: 0; margin-bottom: 4px;
+    background-color: #e6f2fe; border: 1px solid #00417f; border-radius: 6px;
+    position: absolute; left: 1.5em; bottom: .8em; z-index: 20; }
 ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
 /* styling for topbar */
 @media (max-width: 1024px) {
-    #moin-header { background-image: url("../../../static/img/white-clouds.jpg");
-        text-align: left; min-height: 74px; overflow: hidden; border-bottom: 1px solid #D7E9FD;
-        font-size: 1em; }
+    #moin-header { background-color: var(--bg_topside); text-align: left; min-height: 74px; overflow: hidden;
+     border-bottom: 1px solid var(--border_topside); font-size: 1em; }
     /* logo size of 64x64 px determines min-height of 74px above */
 
     #moin-logo { float: left; padding: 5px 10px 10px 5px; }
@@ -59,7 +59,7 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
     #moin-searchform { float: right; margin: 4px 12px 0 0; }
 
-    #moin-header ul { margin: .1em 5% .4em 5%; padding: 0; }
+    #moin-header ul { margin: .1em 5% .4em; padding: 0; }
     #moin-username { float: right; padding: .3em 0; font-size: .94em; }
     #moin-username li { display: inline-block; padding: 8px; }
     #moin-navibar { clear: both; }
@@ -76,9 +76,8 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
     .moin-edit-actions { display: none; }
     #moin-content { margin: 0 5%; width: auto; padding-bottom: 9em; }
 
-    #moin-footer { background-image: url("../../../static/img/white-clouds.jpg");
-        background-position-y: bottom;
-        border-top: 1px solid #D7E9FD; padding: 8pt 5% 10pt 5%; width: 100vw; }
+    #moin-footer { background-color: var(--bg_topside); background-position-y: bottom;
+        border-top: 1px solid var(--border_topside); padding: 8pt 5% 10pt; width: 100vw; }
 
     #moin-pageinfo,
     #moin-wiki-license,
@@ -113,7 +112,7 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
 @media screen and (max-width: 900px) {
     #moin-content { margin: 0 2%; padding-bottom: 16em; }
-    #moin-header ul { margin: .1em 2% .4em 2%; }
+    #moin-header ul { margin: .1em 2% .4em; }
     #moin-footer { grid-template-rows: auto auto auto; width: 100vw;
         grid-template-columns: 1fr 1fr; row-gap: 6pt; }
     #moin-footer .moin-itemviews  { margin: 5px 0; display: flex; column-gap: 6pt;
@@ -129,13 +128,13 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
 @media (min-width: 1025px) {
     /* styling for left sidebar */
-    #moin-header { background-image: url("../../../static/img/white-clouds-r.jpg"); text-align: center;
+    #moin-header { background-color: var(--bg_topside); text-align: center;
         position: fixed; top: 0; left: 0; width: 250px; height: 100%; overflow-y: auto; overflow-x: hidden;
-        border-right: 1px solid #D7E9FD; font-size: .92em; z-index: 10; }
+        border-right: 1px solid var(--border_topside); font-size: .92em; z-index: 10; }
     #moin-logo { padding: 10px 0; }
     .moin-sitename { font-size: 1.5rem; display: block; }
 
-    #moin-searchform {  margin: 1em auto 0 auto; }
+    #moin-searchform {  margin: 1em auto 0; }
 
     #moin-header > ul > li { display: block; padding-left: 20px; text-align: left; }
     #moin-username i,
@@ -160,7 +159,7 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
     #moin-content, #moin-footer { padding-left: 250px; }
     #moin-content{ margin: 0 2%; }
-    #moin-footer { margin: 0 2% 6pt 2%; }
+    #moin-footer { margin: 0 2% 6pt; }
 
     #moin-footer .moin-itemviews { display: none; }
     /* TODO: if these are all P tags, why float left in common.css? */
@@ -173,7 +172,7 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
 
 @media (min-width: 1281px) {
     #moin-content { margin: 0 7%; }
-    #moin-footer { margin: 0 7% 6pt 7%; }
+    #moin-footer { margin: 0 7% 6pt; }
 }
 
 @media print {
@@ -191,4 +190,340 @@ ul.moin-breadcrumb li ul.moin-alias li { display: block; padding: 2px 10px; }
     pre { font-size: 10pt }
     div.moin-table-of-contents { box-shadow: none }
     a[href]:after { content: none; }  /* Firefox prints urls after anchor text by default */
+}
+
+/* Dark Mode Theme Support */
+@media (prefers-color-scheme: dark) {
+    :root {
+        /* colors used for text and borders */
+        --primary: #E8E6E3;  /* primary text color */
+        --inverse: #1A1A1A;  /* inverse text color */
+        --disabled: #8C8C8C;  /* text color for disabled, missing, ACL default rules */
+        --muted: #B8B8B8;  /* subdued text, meta data search hits, default, footer info, default ACL rules */
+        --error: #FF6B6B;  /* syntax error messages generated by converters */
+        --suggestions: #FFB84D;  /* search suggestions */
+        --alert: #FF4444;  /* alert messages including flash, load draft */
+        --hilite: #6495ED;  /* mouseover contenttype, user setting change* */
+        --comment: #9E9E9E;  /* text color of visible comments */
+        --shadow-color: #000000;
+
+        --link: #6495ED;  /* links, link separators, bookmark links */
+        --link-visited: #8A7FFF;  /* visited links */
+        --link-hover: #80B3FF;  /* mouseover links */
+        --link-active: #4A7FFF;  /* mousedown over links */
+        --overlay: #6495ED;  /* border and text linking to transcluded item */
+
+        --border: #4A6B8A;  /* border color used on tables, heading underline, warnings, errors, horizontal rule background, TOC, user settings, history */
+        --border-button: #5A7FA0;  /* button borders */
+        --border-button-hover: #80A0C0;  /* highlight mouseover action on buttons */
+        --border-disabled: #5A5A5A;  /* nonexistent img and object */
+        --border-popup: #5A7FA0;  /* global index popup */
+        --border-code: #4A5A6A;  /* border color for user defined block with class of code, solid, dashed, dotted */
+        --border-footnotes: #606060;  /* border color for start of footnotes */
+        --border-style: 1px solid #4A6B8A;
+
+        /* background colors */
+        --bg-primary: #1E1E1E;  /* main background color */
+        --bg-inverse: #4169E1;  /* selected initial within global index */
+        --bg-popup-header: #2A3F5F;  /* global index popup header */
+        --bg-selected: #2A3544;  /* selected tab or mouseover action on user settings and global index */
+        --bg-close: #CC0000;  /* close button on global index popup */
+        --bg-tabs: #252830;  /* unselected user settings tabs */
+
+        --bg-zebra: #2A2A2A;  /* zebra tables, revision navigation on show, highlight, and meta views */
+        --bg-heading: #2A4A6A;  /* table headings and footers, captions, history and ACL report headings */
+
+        --jfu-progress: #2A4A6A;  /* jfu progress bar */
+        --jfu-failed: #4A2A2A;  /* jfu progress bar for failed upload*/
+
+        --bg-trans-hover: #2A3A4A;  /* mouseover effect on transclusion corners */
+
+        --bg-disabled: #3A3A3A;  /* disabled text, preformated text comment */
+        --bg-code: #252830;  /* pre and code blocks, default ACLs */
+
+        --bg-error: #2A2A3A;  /* syntax error messages generated by converters */
+        --bg-message: #3A2A2A;  /* flash and load draft messages */
+        --bg-comment: #3A3A1A;  /* user defined comments, hidden/shown by user settings or action {{{#!wiki solid comment... */
+        --bg-hilite: #3A3A1A;  /* searched text hits generated by highlight converter */
+
+        --bg-button: #3A5A7A;  /* button background */
+        --bg-button-active: #2A4A6A;  /* active button background (mouse left click) */
+
+        --bg-diff: #3A3A3A;  /* diff line number */
+        --bg-diff-added: #1A3A1A;  /* diff highlight block containing added text */
+        --bg-diff-added-text: #2A5A2A;  /* diff highlight added text within a changed block of text */
+        --bg-diff-removed: #3A3A1A;  /* diff highlight block containing removed text */
+        --bg-diff-removed-text: #4A4A2A;  /* diff highlight removed text within a changed block of text */
+        --bg-diff-hilite: #3A3A1A;  /* javascript highlight changed block of text after click on diff view line number */
+
+        /* red, green, blue, yellow, gray, and orange are documented for use by editors */
+        --bg-user-red: #4A2A2A;  /* user defined background color {{{#!wiki red... */
+        --bg-user-green: #2A4A2A;  /* user defined background color {{{#!wiki green... */
+        --bg-user-blue: #2A2A4A;  /* user defined background color {{{#!wiki blue... */
+        --bg-user-yellow: #4A4A2A;  /* user defined background color {{{#!wiki yellow... */
+        --bg-user-orange: #4A3A2A;  /* user defined background color {{{#!wiki orange... */
+        --bg-user-grey: #2A2A2A;  /* user defined background color {{{#!wiki grey... */
+        --bg-user-gray: #2A2A2A;  /* user defined background color {{{#!wiki gray... */
+
+        /* MonthCalendar macro colors */
+        --cal-text: #D0D0D0;  /* calendar link text color */
+        --border-cal: #3A3A3A;  /* calendar border style and color */
+        --bg-cal-header: #2A2A4A;  /* header background */
+        --bg-cal-emptyday: #2A2A2A; /* empty days background */
+        --bg-cal-usedday: #4A3A2A; /* used day background */
+        --bg-cal-weekend: #3A2A2A; /* weekend background */
+        --bg-cal-today: #2A3A2A; /* todays background */
+        --bg-cal-invalidday: #222222; /* invalid days background */
+    }
+
+    body {
+        background-color: var(--bg-primary);
+        color: var(--primary);
+    }
+
+    #moin-header {
+        background-color: #2A2A2A;
+        border-bottom: 1px solid #3A3A3A;
+    }
+
+    #moin-footer {
+        background-color: #2A2A2A;
+        background-position-y: bottom;
+        color: #B8B8B8;
+    }
+
+    .moin-sitename {
+        color: #E8E6E3;
+    }
+
+    a {
+        color: #6495ED;
+    }
+
+    a:hover {
+        color: #80B3FF;
+    }
+
+    /* Adjust form inputs for better visibility in dark mode */
+    input[type="text"],
+    input[type="password"],
+    input[type="email"],
+    input[type="search"],
+    textarea,
+    select {
+        background-color: #2A2A2A;
+        color: #E8E6E3;
+        border-color: #4A6B8A;
+    }
+
+    input[type="text"]:focus,
+    input[type="password"]:focus,
+    input[type="email"]:focus,
+    input[type="search"]:focus,
+    textarea:focus,
+    select:focus {
+        background-color: #303030;
+        border-color: #6495ED;
+        outline: 1px solid #6495ED;
+    }
+
+    #moin-searchform,
+    #moin-long-searchform > p > input {
+        background-color: #2A2A2A;
+        border-color: #4A6B8A;
+        color: #E8E6E3;
+    }
+
+    .moin-search-query {
+        background-color: #2A2A2A;
+        color: #E8E6E3;
+    }
+
+    #moin-search-submit {
+        filter: invert(1) hue-rotate(180deg);
+    }
+
+    #popup {
+        background-color: #2A2A2A;
+        border-color: #4A6B8A;
+    }
+
+    .popup-header {
+        background-color: #2A4A6A;
+        color: #E8E6E3;
+    }
+
+    ul.moin-breadcrumb li ul.moin-alias {
+        background-color: #2A3544;
+        border-color: #5A7FA0;
+    }
+
+    /* Sidebar styling for dark mode */
+    @media (min-width: 1025px) {
+        #moin-sidebar {
+            background-color: #252525;
+            border-right: 1px solid #3A3A3A;
+        }
+    }
+
+    /* Better contrast for navigation items */
+    #moin-username,
+    #moin-navibar,
+    .moin-breadcrumb,
+    .moin-custom-panel,
+    .moin-itemviews {
+        color: #E8E6E3;
+    }
+
+    #moin-username li a,
+    #moin-navibar li a,
+    .moin-breadcrumb li a {
+        color: #6495ED;
+    }
+
+    #moin-username li a:hover,
+    #moin-navibar li a:hover,
+    .moin-breadcrumb li a:hover {
+        color: #80B3FF;
+    }
+
+    /* Reduce brightness of images to be easier on the eyes at night */
+    img:not([class*="logo"]) {
+        opacity: 0.85;
+        transition: opacity 0.3s ease;
+    }
+
+    img:not([class*="logo"]):hover {
+        opacity: 1;
+    }
+
+    /* Code blocks with better contrast */
+    pre,
+    code {
+        background-color: #252830;
+        color: #E8E6E3;
+        border-color: #4A5A6A;
+    }
+
+    /* Pygments syntax highlighting for dark mode (stata-dark theme) */
+    pre { line-height: 125%; }
+    td.linenos .special { color: inherit; background-color: transparent }
+    span.linenos.special { color: inherit; background-color: transparent }
+    .hll { background-color: transparent }
+    .c { color: #777; font-style: italic } /* Comment */
+    .err { color: #FF6B6B; background-color: transparent } /* Error */
+    .esc { color: #CCC } /* Escape */
+    .g { color: #CCC } /* Generic */
+    .k { color: #7686BB; font-weight: bold } /* Keyword */
+    .l { color: #CCC } /* Literal */
+    .n { color: #CCC } /* Name */
+    .o { color: #CCC } /* Operator */
+    .x { color: #CCC } /* Other */
+    .p { color: #CCC } /* Punctuation */
+    .ch { color: #777; font-style: italic } /* Comment.Hashbang */
+    .cm { color: #777; font-style: italic } /* Comment.Multiline */
+    .cp { color: #777; font-style: italic } /* Comment.Preproc */
+    .cpf { color: #777; font-style: italic } /* Comment.PreprocFile */
+    .c1 { color: #777; font-style: italic } /* Comment.Single */
+    .cs { color: #777; font-style: italic } /* Comment.Special */
+    .ge { color: #CCC } /* Generic.Emph */
+    .ges { color: #CCC } /* Generic.EmphStrong */
+    .gr { color: #CCC } /* Generic.Error */
+    .gh { color: #CCC } /* Generic.Heading */
+    .go { color: #CCC } /* Generic.Output */
+    .gp { color: #FFF } /* Generic.Prompt */
+    .gs { color: #CCC } /* Generic.Strong */
+    .gt { color: #CCC } /* Generic.Traceback */
+    .kc { color: #7686BB; font-weight: bold } /* Keyword.Constant */
+    .kd { color: #7686BB; font-weight: bold } /* Keyword.Declaration */
+    .kn { color: #7686BB; font-weight: bold } /* Keyword.Namespace */
+    .kp { color: #7686BB; font-weight: bold } /* Keyword.Pseudo */
+    .kr { color: #7686BB; font-weight: bold } /* Keyword.Reserved */
+    .kt { color: #7686BB; font-weight: bold } /* Keyword.Type */
+    .ld { color: #CCC } /* Literal.Date */
+    .m { color: #4FB8CC } /* Literal.Number */
+    .s { color: #51CC99; background-color: transparent } /* Literal.String */
+    .na { color: #CCC } /* Name.Attribute */
+    .nb { color: #CCC } /* Name.Builtin */
+    .nc { color: #CCC } /* Name.Class */
+    .no { color: #CCC } /* Name.Constant */
+    .nd { color: #CCC } /* Name.Decorator */
+    .ni { color: #CCC } /* Name.Entity */
+    .ne { color: #CCC } /* Name.Exception */
+    .nf { color: #6A6AFF } /* Name.Function */
+    .nl { color: #CCC } /* Name.Label */
+    .nn { color: #CCC } /* Name.Namespace */
+    .nx { color: #E2828E } /* Name.Other */
+    .py { color: #CCC } /* Name.Property */
+    .nt { color: #CCC } /* Name.Tag */
+    .nv { color: #7AB4DB; font-weight: bold } /* Name.Variable */
+    .ow { color: #CCC } /* Operator.Word */
+    .pm { color: #CCC } /* Punctuation.Marker */
+    .w { color: #BBB } /* Text.Whitespace */
+    .mb { color: #4FB8CC } /* Literal.Number.Bin */
+    .mf { color: #4FB8CC } /* Literal.Number.Float */
+    .mh { color: #4FB8CC } /* Literal.Number.Hex */
+    .mi { color: #4FB8CC } /* Literal.Number.Integer */
+    .mo { color: #4FB8CC } /* Literal.Number.Oct */
+    .sa { color: #51CC99; background-color: transparent } /* Literal.String.Affix */
+    .sb { color: #51CC99; background-color: transparent } /* Literal.String.Backtick */
+    .sc { color: #51CC99 } /* Literal.String.Char */
+    .dl { color: #51CC99; background-color: transparent } /* Literal.String.Delimiter */
+    .sd { color: #51CC99 } /* Literal.String.Doc */
+    .s2 { color: #51CC99; background-color: transparent } /* Literal.String.Double */
+    .se { color: #51CC99; background-color: transparent } /* Literal.String.Escape */
+    .sh { color: #51CC99; background-color: transparent } /* Literal.String.Heredoc */
+    .si { color: #51CC99; background-color: transparent } /* Literal.String.Interpol */
+    .sx { color: #51CC99; background-color: transparent } /* Literal.String.Other */
+    .sr { color: #51CC99; background-color: transparent } /* Literal.String.Regex */
+    .s1 { color: #51CC99; background-color: transparent } /* Literal.String.Single */
+    .ss { color: #51CC99 } /* Literal.String.Symbol */
+    .bp { color: #CCC } /* Name.Builtin.Pseudo */
+    .fm { color: #6A6AFF } /* Name.Function.Magic */
+    .vc { color: #7AB4DB; font-weight: bold } /* Name.Variable.Class */
+    .vg { color: #BE646C; font-weight: bold } /* Name.Variable.Global */
+    .vi { color: #7AB4DB; font-weight: bold } /* Name.Variable.Instance */
+    .vm { color: #7AB4DB; font-weight: bold } /* Name.Variable.Magic */
+    .il { color: #4FB8CC } /* Literal.Number.Integer.Long */
+
+    /* Tables in dark mode */
+    table {
+        border-color: #4A6B8A;
+    }
+
+    th,
+    td {
+        border-color: #4A6B8A;
+    }
+
+    /* Horizontal rules */
+    hr {
+        border-color: #4A6B8A;
+        opacity: 0.3;
+    }
+
+    /* Scrollbar styling for WebKit browsers (Chrome, Safari, Edge) */
+    ::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+    }
+
+    ::-webkit-scrollbar-track {
+        background: #1E1E1E;
+    }
+
+    ::-webkit-scrollbar-thumb {
+        background: #4A4A4A;
+        border-radius: 6px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+        background: #5A5A5A;
+    }
+
+    /* Firefox scrollbar styling */
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: #4A4A4A #1E1E1E;
+    }
 }

@@ -5,7 +5,6 @@
 MoinMoin - moin.converters.moinwiki19_in tests.
 """
 
-
 import pytest
 
 from . import serialize, XMLNS_RE
@@ -15,7 +14,7 @@ from moin.utils.tree import moin_page, xlink, html, xinclude
 
 
 class TestConverter:
-    namespaces = {moin_page: "", xlink: "xlink", html: "xhtml", xinclude: "xinclude"}
+    namespaces = {moin_page: "", xlink: "xlink", html: "html", xinclude: "xinclude"}
 
     output_re = XMLNS_RE
 
@@ -39,6 +38,7 @@ class TestConverter:
         ("foo@bar", "<page><body><p>foo@bar</p></body></page>"),  # Moin 1.9 requires a domain
     ]
 
+    @pytest.mark.usefixtures("_app_ctx")
     @pytest.mark.parametrize("input,output", data)
     def test_freelink(self, input, output):
         self.do(input, output)

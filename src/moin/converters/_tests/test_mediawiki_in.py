@@ -10,12 +10,13 @@ import pytest
 
 from . import serialize, XMLNS_RE
 
-from moin.utils.tree import moin_page, xlink
+from moin.utils.tree import html, moin_page, xinclude, xlink, xml
 from moin.converters.mediawiki_in import Converter
 
 
 class TestConverter:
-    namespaces = {moin_page.namespace: "", xlink.namespace: "xlink"}
+
+    namespaces = {moin_page: "", html: "html", xinclude: "xi", xlink: "xlink", xml: "xml"}
 
     output_re = XMLNS_RE
 
@@ -33,7 +34,7 @@ class TestConverter:
         ),
         (
             "<nowiki>no ''markup''</nowiki>\n\n<code>no ''markup''</code>\n\n<tt>no ''markup''</tt>",
-            "<page><body><p><code>no ''markup''</code></p><p><code>no ''markup''</code></p><p><code>no ''markup''</code></p></body></page>",
+            "<page><body><p><literal>no ''markup''</literal></p><p><code>no ''markup''</code></p><p><literal>no ''markup''</literal></p></body></page>",
         ),
         (
             "<pre>no ''markup'' block</pre>",
@@ -45,7 +46,7 @@ class TestConverter:
         ("<s>Strikethrough</s>", "<page><body><p><s>Strikethrough</s></p></body></page>"),
         (
             "test <sup>super</sup> or <sub>sub</sub>",
-            '<page><body><p>test <span baseline-shift="super">super</span> or <span baseline-shift="sub">sub</span></p></body></page>',
+            "<page><body><p>test <sup>super</sup> or <sub>sub</sub></p></body></page>",
         ),
         (
             "text <blockquote> quote quote quote quote quote quote </blockquote> text",
@@ -54,7 +55,19 @@ class TestConverter:
         ("aaa<br />bbb", "<page><body><p>aaa<line-break />bbb</p></body></page>"),
         (
             "aaa <ref> sdf </ref> test\n\n asd",
-            '<page><body><p>aaa <note note-class="footnote"><note-body> sdf </note-body></note> test</p><p> asd</p></body></page>',
+            '<page><body><p>aaa <note note-class="footnote"><p> sdf </p></note> test</p><p> asd</p></body></page>',
+        ),
+        (
+            'aaa<ref name="fn42">labeled footnote</ref>',
+            '<page><body><p>aaa<note note-class="footnote" xml:id="fn42"><p>labeled footnote</p></note></p></body></page>',
+        ),
+        (
+            'additional reference<ref name="fn42" /> to a footnote',
+            '<page><body><p>additional reference<noteref xlink:href="#fn42" /> to a footnote</p></body></page>',
+        ),
+        (
+            "custom placement of footnotes\n\n<references />",
+            "<page><body><p>custom placement of footnotes</p><p><note /></p></body></page>",
         ),
         (
             """=level 1=
@@ -184,58 +197,68 @@ Apple
     def test_table(self, input, output):
         self.do(input, output)
 
-    data = [
-        ("[[SomeLink]]", '<page><body><p><a xlink:href="wiki.local:SomeLink">SomeLink</a></p></body></page>'),
-        ("[http://external.link]", '<page><body><p><a xlink:href="http://external.link"></a></p></body></page>'),
-        (
-            "[http://external.link alt text]",
-            '<page><body><p><a xlink:href="http://external.link">alt text</a></p></body></page>',
-        ),
-        (
-            "[[SomeLink|Some text]]",
-            '<page><body><p><a xlink:href="wiki.local:SomeLink">Some text</a></p></body></page>',
-        ),
-        (
-            "[[SomeLink|arg1=value|arg2=otherval|Some text]]",
-            '<page><body><p><a xlink:href="wiki.local:SomeLink?arg1=value&amp;arg2=otherval">Some text</a></p></body></page>',
-        ),
-        (
-            "[[File:Test.jpg|test]]",
-            '<page><body><p><object alt="test" xlink:href="wiki.local:Test.jpg?do=get">test</object></p></body></page>',
-        ),
-        (
-            "[[File:MyImage.png]]",
-            '<page><body><p><object alt="MyImage.png" xlink:href="wiki.local:MyImage.png?do=get">MyImage.png</object></p></body></page>',
-        ),
-        (
-            "[[File:MyImage.png|arg=http://google.com|caption]]",
-            '<page><body><p><object alt="caption" xlink:href="wiki.local:MyImage.png?arg=http%253A%252F%252Fgoogle.com&amp;do=get">caption</object></p></body></page>',
-        ),
-        (
-            "[[File:Test.png|do=get|arg1=test|arg2=something else]]",
-            '<page><body><p><object alt="Test.png" xlink:href="wiki.local:Test.png?do=get&amp;arg1=test&amp;arg2=something+else">Test.png</object></p></body></page>',
-        ),
-        # The do=xxx part is just to test if do in args is being updated correctly, it's invalid otherwise
-        (
-            "[[File:Test2.png|do=xxx|caption|arg1=test]]",
-            '<page><body><p><object alt="caption" xlink:href="wiki.local:Test2.png?do=xxx&amp;arg1=test">caption</object></p></body></page>',
-        ),
-        (
-            "[[File:myimg.png|'Graph showing width |= k for 5 < k < 10']]",
-            '<page><body><p><object alt="Graph showing width |= k for 5 &lt; k &lt; 10" xlink:href="wiki.local:myimg.png?do=get">Graph showing width |= k for 5 &lt; k &lt; 10</object></p></body></page>',
-        ),
-        (
-            "[[File:myimg.png|arg1='longish caption value with |= to test'|arg2=other|test stuff]]",
-            '<page><body><p><object alt="test stuff" xlink:href="wiki.local:myimg.png?arg1=longish+caption+value+with+%257C%253D+to+test&amp;arg2=other&amp;do=get">test stuff</object></p></body></page>',
-        ),
-        # Unicode test
-        (
-            "[[File:Test.jpg|\xe8]]",
-            '<page><body><p><object alt="\xe8" xlink:href="wiki.local:Test.jpg?do=get">\xe8</object></p></body></page>',
-        ),
-    ]
-
-    @pytest.mark.parametrize("input,output", data)
+    @pytest.mark.parametrize(
+        "input,output",
+        [
+            ("[[SomeLink]]", '<page><body><p><a xlink:href="wiki.local:SomeLink">SomeLink</a></p></body></page>'),
+            ("[http://external.link]", '<page><body><p><a xlink:href="http://external.link"></a></p></body></page>'),
+            (
+                "[http://external.link alt text]",
+                '<page><body><p><a xlink:href="http://external.link">alt text</a></p></body></page>',
+            ),
+            (
+                "[[SomeLink|Some text]]",
+                '<page><body><p><a xlink:href="wiki.local:SomeLink">Some text</a></p></body></page>',
+            ),
+            (
+                "[[#myid|See also]] the anchor on the same page.",
+                '<page><body><p><a xlink:href="wiki.local:#myid">See also</a> the anchor on the same page.</p></body></page>',
+            ),
+            # TODO: Setting custom anchors is currently not supported.
+            # (
+            #     'An <span id="myid">anchor</span> for an incoming link.',
+            #     '<page><body><p>An <span xml:id="myid">anchor</span> for an incoming link.</p></body></page>',
+            # ),
+            (
+                "[[SomeLink|arg1=value|arg2=otherval|Some text]]",
+                '<page><body><p><a xlink:href="wiki.local:SomeLink?arg1=value&amp;arg2=otherval">Some text</a></p></body></page>',
+            ),
+            (
+                "[[File:Test.jpg|test]]",
+                '<page><body><p><xi:include alt="test" xi:href="wiki.local:Test.jpg?do=get">test</xi:include></p></body></page>',
+            ),
+            (
+                "[[File:MyImage.png]]",
+                '<page><body><p><xi:include alt="MyImage.png" xi:href="wiki.local:MyImage.png?do=get">MyImage.png</xi:include></p></body></page>',
+            ),
+            (
+                "[[File:MyImage.png|arg=http://google.com|caption]]",
+                '<page><body><p><xi:include alt="caption" xi:href="wiki.local:MyImage.png?arg=http%253A%252F%252Fgoogle.com&amp;do=get">caption</xi:include></p></body></page>',
+            ),
+            (
+                "[[File:Test.png|do=get|arg1=test|arg2=something else]]",
+                '<page><body><p><xi:include alt="Test.png" xi:href="wiki.local:Test.png?do=get&amp;arg1=test&amp;arg2=something+else">Test.png</xi:include></p></body></page>',
+            ),
+            # The do=xxx part is just to test if do in args is being updated correctly, it's invalid otherwise
+            (
+                "[[File:Test2.png|do=xxx|caption|arg1=test]]",
+                '<page><body><p><xi:include alt="caption" xi:href="wiki.local:Test2.png?do=xxx&amp;arg1=test">caption</xi:include></p></body></page>',
+            ),
+            (
+                "[[File:myimg.png|'Graph showing width |= k for 5 < k < 10']]",
+                '<page><body><p><xi:include alt="Graph showing width |= k for 5 &lt; k &lt; 10" xi:href="wiki.local:myimg.png?do=get">Graph showing width |= k for 5 &lt; k &lt; 10</xi:include></p></body></page>',
+            ),
+            (
+                "[[File:myimg.png|arg1='longish caption value with |= to test'|arg2=other|test stuff]]",
+                '<page><body><p><xi:include alt="test stuff" xi:href="wiki.local:myimg.png?arg1=longish+caption+value+with+%257C%253D+to+test&amp;arg2=other&amp;do=get">test stuff</xi:include></p></body></page>',
+            ),
+            # Unicode test
+            (
+                "[[File:Test.jpg|\xe8]]",
+                '<page><body><p><xi:include alt="\xe8" xi:href="wiki.local:Test.jpg?do=get">\xe8</xi:include></p></body></page>',
+            ),
+        ],
+    )
     def test_links(self, input, output):
         self.do(input, output)
 

@@ -13,14 +13,14 @@ from moin.constants.keys import CONTENTTYPE, ITEMTYPE, REV_NUMBER
 from moin.converters.everything import Converter
 from moin.items.content import Content
 
-from moin.utils.interwiki import split_fqname
+from moin.utils.names import split_fqname
 
 from moin.items import Item
 from moin.utils.tree import moin_page, xlink, html, xinclude
 
 from unittest.mock import Mock
 
-namespaces = {moin_page: "", xlink: "xlink", html: "xhtml", xinclude: "xinclude"}
+namespaces = {moin_page: "", xlink: "xlink", html: "html", xinclude: "xinclude"}
 
 meta = {CONTENTTYPE: "binary/blob", ITEMTYPE: "default", REV_NUMBER: 1}
 
@@ -32,6 +32,7 @@ def serialize_strip(elem, **options):
     return output_re.sub("", result)
 
 
+@pytest.mark.usefixtures("_app_ctx")
 @pytest.mark.parametrize(
     "input,output",
     [

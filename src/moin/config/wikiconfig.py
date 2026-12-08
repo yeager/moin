@@ -34,8 +34,8 @@ from __future__ import annotations
 
 import os
 
+from moin.config import AclConfig, IndexStorageConfig
 from moin.config.default import DefaultConfig
-from moin.utils import get_xstatic_module_path_map
 from moin.utils.interwiki import InterWikiMap
 from moin.storage import create_mapping
 from moin.constants.namespaces import (
@@ -45,7 +45,6 @@ from moin.constants.namespaces import (
     NAMESPACE_HELP_COMMON,
     NAMESPACE_HELP_EN,
 )
-from moin.config import AclConfig
 
 
 class Config(DefaultConfig):
@@ -55,12 +54,13 @@ class Config(DefaultConfig):
     wikiconfig_dir = os.path.abspath(os.path.dirname(__file__))
     instance_dir = os.path.join(wikiconfig_dir, "wiki")
     data_dir = os.path.join(instance_dir, "data")
-    index_storage = "FileStorage", (os.path.join(instance_dir, "index"),), {}
+    index_storage = IndexStorageConfig(name="FileStorage", args=(os.path.join(instance_dir, "index"),), kwargs={})
+
+    # store custom logos, CSS, templates, etc. here
+    wiki_local_dir = os.path.join(wikiconfig_dir, "wiki_local")
 
     # Set up Moin to serve static files, or configure your web server to serve static files
-    serve_files = dict(
-        wiki_local=os.path.join(wikiconfig_dir, "wiki_local")  # store custom logos, CSS, templates, etc. here
-    )
+    serve_files = {"wiki_local": wiki_local_dir}
     docs = os.path.join(wikiconfig_dir, "docs", "_build", "html")
     if os.path.isdir(docs):
         serve_files["docs"] = docs
@@ -69,7 +69,7 @@ class Config(DefaultConfig):
         serve_files["external_docs"] = "https://moin-20.readthedocs.io/en/latest/"
 
     # Copy templates/snippets.html to the directory below and edit as required to customize logos, etc.
-    template_dirs = [os.path.join(wikiconfig_dir, "wiki_local")]
+    template_dirs = [wiki_local_dir]
 
     # It is required that you set interwikiname to a unique, stable, and non-empty name.
     interwikiname = "MyMoinMoin"
@@ -86,9 +86,11 @@ class Config(DefaultConfig):
     # Sitename is displayed in the heading of all wiki pages
     sitename = "My MoinMoin"
 
+    # search "pytz timezones" for values; logged-in users can choose a timezone by updating Settings > Personal
+    timezone_default = "UTC"
+
     # See https://www.moinmo.in/ThemeMarket for contributed Moin 2 themes
-    # default theme is topside
-    # theme_default = "modernized"  # or basic or topside_cms
+    theme_default = "topside"  # suported themes include modernized, focus, basic, topside_cms
 
     # Prevent multiple users from editing an item at the same time
     edit_locking_policy = "lock"
@@ -109,23 +111,21 @@ class Config(DefaultConfig):
 
     # Read about SECURITY ISSUES in the docs before uncommenting the line below that allows users
     # to edit style attributes in HTML and Markdown items
-    # allow_style_attributes = True
+    allow_style_attributes = True
 
-    # default passwords are required to be => 8 characters with minimum of 5 unique characters
-    # password_checker = None  # no password length or quality checking
-    # from moin.config.default import _default_password_checker
-    # password_checker = lambda cfg, name, pw: \
-    #     _default_password_checker(cfg, name, pw, min_length=8, min_different=5)  # default
+    # Password checker configuration
+    # - Default: passwords are required to be => 8 characters with minimum of 5 unique characters
+    # from moin.config.default import DefaultPasswordChecker
+    # password_checker = DefaultPasswordChecker(min_length=8, min_different=5)
+    # - No password length or quality checking
+    # password_checker = None
 
-    # configure email, uncomment line below and choose (a) or (b)
+    # configure email, set mail_from and mail_smarthost to enable email functionality
     # mail_from = "wiki <wiki@example.org>"  # the "from:" address [Unicode]
-    # (a) using an SMTP server, e.g. "mail.provider.com"
-    # with optional `:port`appendix, which defaults to 25 (set None to disable mail)
+    # SMTP server, e.g. "mail.provider.com" with optional `:port` appendix, which defaults to 25
     # mail_smarthost = "smtp.example.org"
     # mail_username = "smtp_username"  # if you need to use SMTP AUTH at your mail_smarthost:
     # mail_password = "smtp_password"
-    # (b) an alternative to SMTP is the sendmail commandline tool:
-    # mail_sendmail = "/usr/sbin/sendmail -t -i"
 
     # list of admin emails
     admin_emails = []
@@ -143,12 +143,45 @@ class Config(DefaultConfig):
     # for users who self-register
     user_email_verification = False
 
-    # content_security_policy = ""  # Content security policy, setting will be enforced
-    # if value is empty, CSP header will not be set at all
-    # Content security policy in report-only mode, the report_uri directive will be added automatically
-    # content_security_policy_report_only = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self';"
-    # see https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP for configuration details
-    # content_security_policy_limit_per_day = 100  # Limit of reports logged per day, 0 equals unlimited
+    #
+    # Content Security Policy Profiles
+    #
+    csp_profiles = {
+        "default": {
+            # enforced rules
+            "rules": {},
+            # report-only rules
+            "rules-report-only": {
+                "default-src": [
+                    "http://localhost:*",
+                    "https://moinmo.in",
+                    "https://*.moinmo.in",
+                    "http://www.xkcd.com",
+                ],
+                "script-src": "'strict-dynamic' @nonce @self",
+                "style-src-attr": "@nonce",
+                "style-src-elem": "@self @nonce",
+                "base-uri": "'none'",
+                "form-action": "@self",
+                "frame-ancestors": "@self",
+                "frame-src": ["@self", "http://www.xkcd.com", "https://moinmo.in", "https://docs.python.org"],
+                "img-src": ["@self", "data:"],
+                "object-src": [
+                    "@self",
+                    "http://www.xkcd.com",
+                    "https://static.moinmo.in",
+                    "https://moinmo.in",
+                    "https://docs.python.org",
+                ],
+                "trusted-types": "elix moin svgedit tablesorter",
+                "require-trusted-types-for": "'script'",
+                "report-uri": "/+cspreport/log",
+            },
+        }
+    }
+
+    # Limit of reports logged per day; a negative value means no limit.
+    # content_security_policy_limit_per_day = 100
 
     # Define the super user who will have access to administrative functions like user registration,
     # password reset, disabling users, etc.
@@ -180,7 +213,7 @@ class Config(DefaultConfig):
         # custom namespace with a separate backend (a wiki/data/bar directory will be created)
         # 'bar': 'bar',
     }
-    backends = {
+    backends: dict[str, str | None] = {
         # maps backend name -> storage
         # all values in `namespaces` dict must be defined as keys in `backends` dict
         "default": uri,
@@ -250,36 +283,42 @@ class Config(DefaultConfig):
     # it is uncommon to change these because of local customizations
 
     # names below must be package names
-    mod_names = [
-        "jquery",
-        "jquery_file_upload",
-        "bootstrap",
-        "font_awesome",
-        "ckeditor",
-        "autosize",
-        "svgedit_moin",
-        "jquery_tablesorter",
-        "pygments",
-    ]
-    serve_files.update(get_xstatic_module_path_map(mod_names))
+    mod_names = ["font_awesome", "svgedit_moin", "pygments"]
 
 
-# flask settings require all caps
+# Start of Framework configuration - Flask and its extensions
 MOINCFG = Config  # adding MOINCFG=<path> to OS environment overrides CWD
-# Flask settings - see the flask documentation about their meaning
+# Flask settings - see the flask documentation about their meaning - caps required
 SECRET_KEY = "WARNING: set this to a unique string to create secure cookies"
-DEBUG = False  # use True for development only, not for public sites!
-TESTING = False  # built-in server (./m run) ignores TESTING and DEBUG settings
-# per https://flask.palletsprojects.com/en/1.1.x/security/#set-cookie-options
+DEBUG = False  # ignored by the built-in server
+TESTING = False  # if True the built-in server will detect source file changes and restart
+# per https://flask.palletsprojects.com/en/stable/web-security/#set-cookie-options
+
 SESSION_COOKIE_SECURE = False  # flask default is False
 SESSION_COOKIE_HTTPONLY = True  # flask default is True
 SESSION_COOKIE_SAMESITE = "Lax"  # flask default is None
 # SESSION_COOKIE_NAME = 'session'
 # from datetime import timedelta  # next line requires this
 # PERMANENT_SESSION_LIFETIME = timedelta(days=31)
+
+# Set a default cache expiration time of 1 day
+SEND_FILE_MAX_AGE_DEFAULT = 86400
+
 # USE_X_SENDFILE = False
 # LOGGER_NAME = 'MoinMoin'
-# config for flask-cache:
+# set TRUSTED_HOSTS to prevent host header injection (e.g. for public or intranet wikis)
+TRUSTED_HOSTS = ["localhost", "127.0.0.1"]  # add your webserver hostnames
+
+# Following 3 lines are required for sending mails from CLI commands (e.g. account-password)
+# SERVER_NAME = "localhost:5000"  # The hostname your wiki uses
+# APPLICATION_ROOT = "/"  # Base prefix of your wiki (e.g. "/wiki" if behind a prefix)
+# PREFERRED_URL_SCHEME = "https"  # Protocol you want URLs to use
+
+# config for flask-cache
 # CACHE_TYPE = 'filesystem'
 # CACHE_DIR = '/path/to/flask-cache-dir'
+# CACHE_DEFAULT_TIMEOUT = 300  # seconds
+# CACHE_THRESHOLD = 500  # maximum number of items before it starts deleting some
+
+# config for flask-theme
 # THEME_PATHS = os.path.join(Config.instance_dir, "themes")

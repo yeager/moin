@@ -6,9 +6,14 @@
 MoinMoin - PDF input converter.
 """
 
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
+
 import io
+import logging
+
 from datetime import datetime, timedelta
-import logging as stdlogging
 
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfinterp import PDFResourceManager, PDFPageInterpreter
@@ -16,38 +21,44 @@ from pdfminer.converter import TextConverter
 from pdfminer.layout import LAParams
 
 from . import default_registry
+from moin.converters.base import ConverterBase
+from moin.log import getLogger
 from moin.utils.mime import Type, type_text_plain
 
-from moin import log
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from moin.storage.middleware.indexing import Revision
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 # PDFMiner creates many unwanted info messages
-stdlogging.getLogger("pdfminer").setLevel(logging.WARNING)
+logging.getLogger("pdfminer").setLevel(logging.WARNING)
 
 
 LAPARAMS = LAParams()
 
 
-class PDFIndexingConverter:
-    @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+class PDFIndexingConverter(ConverterBase):
 
-    def __call__(self, rev, contenttype=None, arguments=None):
+    @classmethod
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
+
+    def __call__(self, revision: Revision, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
         rsrcmgr = PDFResourceManager()
         max_parse_time = timedelta(seconds=15)
         start = datetime.now()
         with io.StringIO() as f, TextConverter(rsrcmgr, f, laparams=LAPARAMS) as device:
             interpreter = PDFPageInterpreter(rsrcmgr, device)
-            for page_idx, page in enumerate(PDFPage.get_pages(rev)):
-                logging.debug("Processing PDF page %d", page_idx)
+            for page_idx, page in enumerate(PDFPage.get_pages(revision)):
+                logger.debug("Processing PDF page %d", page_idx)
                 interpreter.process_page(page)
                 if datetime.now() - start > max_parse_time:
-                    logging.info("PDF parsing timed out after %d pages", page_idx)
+                    logger.info("PDF parsing timed out after %d pages", page_idx)
                     break
-            logging.debug("PDF text extraction took: %s", datetime.now() - start)
+            logger.debug("PDF text extraction took: %s", datetime.now() - start)
             return f.getvalue()
 
 

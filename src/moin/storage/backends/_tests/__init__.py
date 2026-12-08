@@ -5,17 +5,25 @@
 MoinMoin - backend tests.
 """
 
-from io import BytesIO
+from typing import Protocol
 
 import pytest
 
+from io import BytesIO
+
 from moin.constants.keys import SIZE, HASH_ALGORITHM
+from moin.storage.backends import BackendBase
 
 
-class BackendTestBase:
+class WithBE(Protocol):
+    be: BackendBase
+
+
+class BackendTestBase(WithBE):
+
     def setup_method(self, method):
         """
-        self.be needs to be an opened backend.
+        self.be needs to be a created an opened backend.
         """
         raise NotImplementedError
 
@@ -25,6 +33,7 @@ class BackendTestBase:
         """
         self.be.close()
 
+    @pytest.mark.usefixtures("_app_ctx")
     def test_getrevision_raises(self):
         with pytest.raises(KeyError):
             self.be.retrieve("doesnotexist")
@@ -34,6 +43,7 @@ class BackendTestBase:
 
 
 class MutableBackendTestBase(BackendTestBase):
+
     def setup_method(self, method):
         """
         self.be needs to be a created and opened backend.
@@ -46,10 +56,6 @@ class MutableBackendTestBase(BackendTestBase):
         """
         self.be.close()
         self.be.destroy()
-
-    def test_getrevision_raises(self):
-        with pytest.raises(KeyError):
-            self.be.retrieve("doesnotexist")
 
     def test_store_get_del(self):
         meta = dict(foo="bar")
@@ -79,13 +85,13 @@ class MutableBackendTestBase(BackendTestBase):
         # wrong size (less data than size declared in meta)
         meta = dict(name="foo", size=42)
         data = b"barbaz"
-        with pytest.raises(ValueError):
-            metaid = self.be.store(meta, BytesIO(data))
+        metaid = self.be.store(meta, BytesIO(data))
+        assert meta[SIZE] == 6
         # wrong size (more data than size declared in meta)
         meta = dict(name="foo", size=3)
         data = b"barbaz"
-        with pytest.raises(ValueError):
-            metaid = self.be.store(meta, BytesIO(data))
+        metaid = self.be.store(meta, BytesIO(data))
+        assert meta[SIZE] == 6
 
     def test_store_check_hash(self):
         # no hash
@@ -101,12 +107,13 @@ class MutableBackendTestBase(BackendTestBase):
         metaid = self.be.store(meta, BytesIO(data))
         m, d = self.be.retrieve(metaid)
         assert meta[HASH_ALGORITHM] == hashcode
-        # wrong data -> hash mismatch
+        # wrong data gets corrected
         meta = dict(name="foo")
         meta[HASH_ALGORITHM] = hashcode
         data = b"brrbrr"
-        with pytest.raises(ValueError):
-            metaid = self.be.store(meta, BytesIO(data))
+        metaid = self.be.store(meta, BytesIO(data))
+        expected = "9ef2967d32a3b5033422a8af41816c1bf69885de"
+        assert meta[HASH_ALGORITHM] == expected
 
     def test_iter(self):
         mds = [  # (metadata items, data str)

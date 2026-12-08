@@ -54,7 +54,7 @@ class TestConverter(Base):
             """\n==\nh1\n==\n\nh2\n==\n\nh3\n--\n\nh4\n**\n\nh5\n::\n\nh6\n++\n""",
         ),
         (
-            '<page:page><page:body><page:p>H<page:span page:baseline-shift="sub">2</page:span>O</page:p><page:p>E = mc<page:span page:baseline-shift="super">2</page:span></page:p></page:body></page:page>',
+            "<page:page><page:body><page:p>H<page:sub>2</page:sub>O</page:p><page:p>E = mc<page:sup>2</page:sup></page:p></page:body></page:page>",
             "H\\ :sub:`2`\\ O\n\nE = mc\\ :sup:`2`\\ \n",
         ),
         ("<page:page><page:body><page:p>H<page:span>2</page:span>O</page:p></page:body></page:page>", "H2O\n"),
@@ -63,7 +63,7 @@ class TestConverter(Base):
             "\n..\n comment\n",
         ),
         (
-            "<page><body><line-block><line-blk>Lend us a couple of bob till Thursday.</line-blk></line-block></body></page>",
+            "<page><body><line-block><line-block-line>Lend us a couple of bob till Thursday.</line-block-line></line-block></body></page>",
             "\n| Lend us a couple of bob till Thursday.\n",
         ),
     ]
@@ -155,6 +155,14 @@ class TestConverter(Base):
             '<page:page><page:body>A<page:list page:item-label-generate="unordered"><page:list-item><page:list-item-body><page:p>A</page:p><page:p>A</page:p></page:list-item-body></page:list-item><page:list-item><page:list-item-body><page:p>A</page:p>A<page:p>A</page:p></page:list-item-body></page:list-item><page:list-item><page:list-item-body>A</page:list-item-body></page:list-item></page:list>A</page:body></page:page>',
             "A\n* A\n\n  A\n* A\n\n  A\n\n  A\n* A\nA",
         ),
+        (
+            '<page:page><page:body><page:p xml:id="example">This is an example crossreference target.</page:p></page:body></page:page>',
+            ".. _example:\n\nThis is an example crossreference target.\n",
+        ),
+        (
+            '<page:page><page:body><page:p>Internal crossreferences, like <page:a xlink:href="wiki.local:#example">example</page:a>.</page:p><page:p xml:id="example">This is an example crossreference target.</page:p></page:body></page:page>',
+            "Internal crossreferences, like `example`_.\n\n.. _example:\n\nThis is an example crossreference target.\n",
+        ),
     ]
 
     @pytest.mark.parametrize("input,output", data)
@@ -190,6 +198,15 @@ class TestConverter(Base):
         (
             '<page:page><page:body><page:p>Abra <page:note page:note-class="footnote">arba</page:note></page:p><page:p>Abra <page:note page:note-class="footnote">arba</page:note></page:p><page:p>Abra <page:note page:note-class="footnote">arba</page:note><page:note page:note-class="footnote">arba</page:note></page:p></page:body></page:page>',
             "Abra  [#]_ \n\nAbra  [#]_ \n\nAbra  [#]_  [#]_ \n\n\n.. [#] arba\n\n.. [#] arba\n\n.. [#] arba\n\n.. [#] arba\n\n",
+        ),
+        (
+            '<page:page><page:body><page:p>Text<page:note xml:id="fn42" page:note-class="footnote">footnote with ID</page:note></page:p></page:body></page:page>',
+            "Text [#fn42]_ \n\n\n.. [#fn42] footnote with ID\n\n",
+        ),
+        (
+            '<page:page><page:body><page:p>Text<page:note xml:id="fn42" page:note-class="footnote"><page:p>footnote with ID</page:p></page:note></page:p>'
+            '<page:p>Additional footnote reference<page:noteref xlink:href="#fn42" /></page:p></page:body></page:page>',
+            "Text [#fn42]_ \n\nAdditional footnote reference [#fn42]_ \n\n\n.. [#fn42] footnote with ID\n\n",
         ),
     ]
 

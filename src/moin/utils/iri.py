@@ -9,10 +9,11 @@ Implements the generic IRI form as defined in RFC 3987.
 
 from __future__ import annotations
 
+from typing import Any
+
 import codecs
 import re
 from moin.utils.pysupport import AutoNe
-from typing import Any
 
 
 def _iriquote_replace(exc):
@@ -149,6 +150,15 @@ class Iri(AutoNe):
             self.fragment = fragment
         else:
             self._fragment = _fragment
+
+    def __bool__(self):
+        return (
+            self._scheme is not None
+            or self._path is not None
+            or self._authority is not None
+            or self._query is not None
+            or self._fragment is not None
+        )
 
     def __eq__(self, other):
         if isinstance(other, str):
@@ -297,7 +307,7 @@ class _Value(str):
     quote_rules_iri = (
         """((?:%[0-9a-fA-F]{2})+)|"""
         """([^-!$&'*+.0123456789=ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz|"""
-        """\u00A0-\uD7FF\uF900-\uFDCF\uFDF0-\uFFEF]+)"""
+        """\u00a0-\ud7ff\uf900-\ufdcf\ufdf0-\uffef]+)"""
     )
     quote_rules_uri = (
         """((?:%[0-9a-fA-F]{2})+)|"""

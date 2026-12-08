@@ -164,19 +164,19 @@ refer to a sibling of the current item.
 External Links
 --------------
 
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
-| Markup                                                         | Result                                                                | Comments                                 |
-+================================================================+=======================================================================+==========================================+
-| ``[[https://moinmo.in/]]``                                     | https://moinmo.in/                                                    | External link                            |
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
-| ``[[https://moinmo.in/|MoinMoin Wiki]]``                       | `MoinMoin Wiki <https://moinmo.in/>`_                                 | Named External link                      |
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
-| ``[[MeatBall:InterWiki]]``                                     | `MeatBall:InterWiki <http://meatballwiki.org/wiki/InterWiki>`_        | Link to an item on an external Wiki      |
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
-| ``[[MeatBall:InterWiki|InterWiki page on MeatBall]]``          | `InterWiki page on MeatBall <http://meatballwiki.org/wiki/InterWiki>`_| Named link to an item on an external Wiki|
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
-| ``[[mailto:user@example.com]]``                                | `mailto:user@example.com <mailto:user@example.com>`_                  | Mailto link                              |
-+----------------------------------------------------------------+-----------------------------------------------------------------------+------------------------------------------+
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
+| Markup                                                         | Result                                                                 | Comments                                 |
++================================================================+========================================================================+==========================================+
+| ``[[https://moinmo.in/]]``                                     | https://moinmo.in/                                                     | External link                            |
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
+| ``[[https://moinmo.in/|MoinMoin Wiki]]``                       | `MoinMoin Wiki <https://moinmo.in/>`_                                  | Named External link                      |
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
+| ``[[MeatBall:InterWiki]]``                                     | `MeatBall:InterWiki <https://meatballwiki.org/wiki/InterWiki>`_        | Link to an item on an external Wiki      |
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
+| ``[[MeatBall:InterWiki|InterWiki page on MeatBall]]``          | `InterWiki page on MeatBall <https://meatballwiki.org/wiki/InterWiki>`_| Named link to an item on an external Wiki|
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
+| ``[[mailto:user@example.com]]``                                | `mailto:user@example.com <mailto:user@example.com>`_                   | Mailto link                              |
++----------------------------------------------------------------+------------------------------------------------------------------------+------------------------------------------+
 
 
 Images and Transclusions
@@ -253,6 +253,8 @@ currently allow only the ``width`` and ``height`` (anything
 else is ignored) to be added as attributes in the HTML, however
 one can, add anything to the query URL using ``&``, like ``&w``
 in the example above.
+
+Transcluded images and videos are resized to fit within layout by default. If you wish to see full-sized file, follow the resource link which can be provided by wiki editor on page or found in Transclusion tab.
 
 Most browsers will display a large blank space when a web page using
 an https protocol is transcluded into a page using http protocol.

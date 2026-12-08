@@ -10,32 +10,25 @@ MoinMoin - tests for moin.utils.interwiki.
 import tempfile
 import os.path
 import shutil
-import re
 
 import pytest
-from flask import current_app as app
 
-from moin.utils.interwiki import (
-    split_interwiki,
-    join_wiki,
-    InterWikiMap,
-    url_for_item,
-    _split_namespace,
-    split_fqname,
-    getInterwikiHome,
-)
+from moin import current_app
+from moin.utils.interwiki import split_interwiki, join_wiki, InterWikiMap, url_for_item, getInterwikiHome
+from moin.utils.names import split_fqname, split_namespace
 from moin._tests import wikiconfig
 from moin.constants.keys import CURRENT
 from moin.app import before_wiki
 
 
 class TestInterWiki:
+
     @pytest.fixture
     def cfg(self):
         class Config(wikiconfig.Config):
             interwiki_map = {
                 "Self": "http://localhost:8080/",
-                "MoinMoin": "http://moinmo.in/",
+                "MoinMoin": "https://moinmo.in/",
                 "OtherWiki": "http://otherwiki.com/",
                 "OtherWiki/ns1": "http://otherwiki.com/ns1/",
                 "OtherWiki/ns1/ns2": "http://otherwiki.com/ns1/ns2/",
@@ -43,6 +36,7 @@ class TestInterWiki:
 
         return Config
 
+    @pytest.mark.usefixtures("_req_ctx")
     def test_url_for_item(self):
         before_wiki()
         revid = "cdc431e0fc624d6fb8372152dcb66457"
@@ -53,7 +47,7 @@ class TestInterWiki:
             # (item_name, wiki_name='', namespace='', rev=CURRENT, endpoint='frontend.show_item', _external=False):
             (("SomePage", "", "", "", CURRENT, "frontend.show_item", True), "http://localhost:8080/SomePage"),
             (("SomePage", "", "", "", CURRENT, "frontend.modify_item", False), "/+modify/SomePage"),
-            # FIXME If you set interwiki_map = dict(Self='http://localhost:8080', MoinMoin='http://moinmo.in/', ),
+            # FIXME If you set interwiki_map = dict(Self='http://localhost:8080', MoinMoin='https://moinmo.in/', ),
             # the above line makes it fail; it returns http://localhost/+modify/SomePage
             # (('SomePage', '', '', CURRENT, 'frontend.modify_item', True), 'http://localhost:8080/+modify/SomePage'),
             (("SomeRevID", "", "revid", "", revid, "frontend.show_item", False), f"/+show/+{revid}/@revid/SomeRevID"),
@@ -81,14 +75,14 @@ class TestInterWiki:
             ),
             (
                 ("SomePage", "MoinMoin", "", "ns1", CURRENT, "frontend.show_item", False),
-                "http://moinmo.in/ns1/SomePage",
+                "https://moinmo.in/ns1/SomePage",
             ),
-            (("SomePage", "MoinMoin", "", "", CURRENT, "frontend.show_item", False), "http://moinmo.in/SomePage"),
+            (("SomePage", "MoinMoin", "", "", CURRENT, "frontend.show_item", False), "https://moinmo.in/SomePage"),
             # FIXME will exist a map for this case? maybe there should be a placeholder for it.
             # we need that for wiki farms with common search index and search in non-current revisions.
             (
                 ("SomePage", "MoinMoin", "", "", revid, "frontend.show_item", False),
-                f"http://moinmo.in/+show/+{revid}/SomePage",
+                f"https://moinmo.in/+show/+{revid}/SomePage",
             ),
             (
                 ("SomeItemID", "non-existent", "itemid", "", CURRENT, "frontend.show_item", False),
@@ -101,13 +95,20 @@ class TestInterWiki:
         ]
 
         for (item_name, wiki_name, field, namespace, rev, endpoint, _external), url in tests:
-            # Workaround: substitute %40 with @ to allow both Werkzeug versions 2.2 and 2.3. TODO: remove later
             assert (
-                re.sub("%40", "@", url_for_item(item_name, wiki_name, field, namespace, rev, endpoint, _external))
+                url_for_item(
+                    item_name,
+                    wiki_name=wiki_name,
+                    field=field,
+                    namespace=namespace,
+                    rev=rev,
+                    endpoint=endpoint,
+                    _external=_external,
+                )
                 == url
             )
 
-    def test__split_namespace(self):
+    def test_split_namespace(self):
         map = set()
         map.add("ns1")
         map.add("ns1/ns2")
@@ -123,11 +124,12 @@ class TestInterWiki:
             ("OtherWiki/ns1/OtherPage", ("", "OtherWiki/ns1/OtherPage")),
         ]
         for markup, (namespace, pagename) in tests:
-            assert _split_namespace(map, markup) == (namespace, pagename)
-            namespace, pagename = _split_namespace(map, markup)
+            assert split_namespace(map, markup) == (namespace, pagename)
+            namespace, pagename = split_namespace(map, markup)
 
+    @pytest.mark.usefixtures("_req_ctx")
     def test_split_interwiki(self):
-        app.cfg.namespace_mapping = [
+        current_app.cfg.namespace_mapping = [
             ("", "default_backend"),
             ("ns1/", "default_backend"),
             ("ns1/ns2/", "other_backend"),
@@ -162,42 +164,43 @@ class TestInterWiki:
             assert isinstance(field, str)
             assert isinstance(wikiname, str)
 
-    def testJoinWiki(self):
+    def test_join_wiki(self):
         tests = [
             (("http://example.org/", "SomePage", "", ""), "http://example.org/SomePage"),
             (("", "SomePage", "", ""), "SomePage"),
             (
-                ("http://example.org/?page=$PAGE&action=show", "SomePage", "", ""),
-                "http://example.org/?page=SomePage&action=show",
+                ("https://example.org/?page=$PAGE&action=show", "SomePage", "", ""),
+                "https://example.org/?page=SomePage&action=show",
             ),
-            (("http://example.org/", "Aktuelle\xc4nderungen", "", ""), "http://example.org/Aktuelle%C3%84nderungen"),
+            (("https://example.org/", "Aktuelle\xc4nderungen", "", ""), "https://example.org/Aktuelle%C3%84nderungen"),
             (
-                ("http://example.org/$PAGE/show", "Aktuelle\xc4nderungen", "", ""),
-                "http://example.org/Aktuelle%C3%84nderungen/show",
+                ("https://example.org/$PAGE/show", "Aktuelle\xc4nderungen", "", ""),
+                "https://example.org/Aktuelle%C3%84nderungen/show",
             ),
-            (("http://example.org/", "SomeItemID", "itemid", "ns1"), "http://example.org/ns1/@itemid/SomeItemID"),
+            (("https://example.org/", "SomeItemID", "itemid", "ns1"), "https://example.org/ns1/@itemid/SomeItemID"),
             (
-                ("http://example.org/?page=$PAGE&action=show&namespace=$NAMESPACE", "SomePage", "", "ns1"),
-                "http://example.org/?page=SomePage&action=show&namespace=ns1",
-            ),
-            (
-                ("http://example.org/", "Aktuelle\xc4nderungen", "", "ns1\xc4"),
-                "http://example.org/ns1%C3%84/Aktuelle%C3%84nderungen",
+                ("https://example.org/?page=$PAGE&action=show&namespace=$NAMESPACE", "SomePage", "", "ns1"),
+                "https://example.org/?page=SomePage&action=show&namespace=ns1",
             ),
             (
-                ("http://example.org/$NAMESPACE/$PAGE/show", "Aktuelle\xc4nderungen", "", "ns\xc41"),
-                "http://example.org/ns%C3%841/Aktuelle%C3%84nderungen/show",
+                ("https://example.org/", "Aktuelle\xc4nderungen", "", "ns1\xc4"),
+                "https://example.org/ns1%C3%84/Aktuelle%C3%84nderungen",
             ),
             (
-                ("http://example.org/@$FIELD/$PAGE/show", "Aktuelle\xc4nderungen", "itemid", ""),
-                "http://example.org/@itemid/Aktuelle%C3%84nderungen/show",
+                ("https://example.org/$NAMESPACE/$PAGE/show", "Aktuelle\xc4nderungen", "", "ns\xc41"),
+                "https://example.org/ns%C3%841/Aktuelle%C3%84nderungen/show",
+            ),
+            (
+                ("https://example.org/@$FIELD/$PAGE/show", "Aktuelle\xc4nderungen", "itemid", ""),
+                "https://example.org/@itemid/Aktuelle%C3%84nderungen/show",
             ),
         ]
         for (baseurl, pagename, field, namespace), url in tests:
             assert join_wiki(baseurl, pagename, field, namespace) == url
 
+    @pytest.mark.usefixtures("_app_ctx")
     def test_split_fqname(self):
-        app.cfg.namespace_mapping = [
+        current_app.cfg.namespace_mapping = [
             ("", "default_backend"),
             ("ns1/", "default_backend"),
             ("ns1/ns2/", "other_backend"),
@@ -214,6 +217,7 @@ class TestInterWiki:
         for url, (namespace, field, pagename) in tests:
             assert split_fqname(url) == (namespace, field, pagename)
 
+    @pytest.mark.usefixtures("_app_ctx")
     def test_get_interwiki_home(self):
         assert getInterwikiHome("frodo") == ("Self", "users/frodo")
 
@@ -287,7 +291,7 @@ class TestInterWikiMapBackend:
         assert "this" not in testiwm.iwmap
         assert testiwm.iwmap["MoinMoin"] == "https://moinmo.in/"
         assert testiwm.iwmap["hg"] == "https://www.mercurial-scm.org/wiki/"
-        assert testiwm.iwmap["h2g2"] == "http://h2g2.com/dna/h2g2/"
+        assert testiwm.iwmap["h2g2"] == "https://h2g2.com/dna/h2g2/"
 
 
 coverage_modules = ["moin.utils.interwiki"]

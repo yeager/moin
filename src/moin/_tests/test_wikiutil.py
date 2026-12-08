@@ -3,30 +3,16 @@
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
-    MoinMoin - moin.wikiutil tests.
+MoinMoin - moin.wikiutil tests.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from flask import current_app as app
-from moin.constants.chartypes import CHARS_SPACES
+from moin import current_app
 from moin import wikiutil
-from moin.wikiutil import WikiLinkAnalyzer, WikiLinkInfo
-from typing import cast
-
-
-class TestCleanInput:
-    def testCleanInput(self):
-        tests = [
-            ("", ""),  # empty
-            ("aaa\r\n\tbbb", "aaa   bbb"),  # ws chars -> blanks
-            ("aaa\x00\x01bbb", "aaabbb"),  # strip weird chars
-            ("a" * 500, ""),  # too long
-        ]
-        for instr, outstr in tests:
-            assert wikiutil.clean_input(instr) == outstr
+from moin.wikiutil import WikiLinkInfo
 
 
 class TestAnchorNames:
@@ -83,85 +69,7 @@ class TestRelativeTools:
         assert relative_page == wikiutil.RelItemName(current_page, absolute_page)
 
 
-class TestNormalizePagename:
-
-    def testPageInvalidChars(self):
-        """Request: normalize pagename: remove invalid Unicode chars.
-
-        Assume the default setting.
-        """
-        test = "\u0000\u202a\u202b\u202c\u202d\u202e"
-        expected = ""
-        result = wikiutil.normalize_pagename(test, app.cfg)
-        assert result == expected
-
-    def testNormalizeSlashes(self):
-        """Request: normalize pagename: normalize slashes."""
-        cases = (
-            ("/////", ""),
-            ("/a", "a"),
-            ("a/", "a"),
-            ("a/////b/////c", "a/b/c"),
-            ("a b/////c d/////e f", "a b/c d/e f"),
-        )
-        for test, expected in cases:
-            result = wikiutil.normalize_pagename(test, app.cfg)
-            assert result == expected
-
-    def testNormalizeWhitespace(self):
-        """Request: normalize pagename: normalize whitespace."""
-        cases = (
-            ("         ", ""),
-            ("    a", "a"),
-            ("a    ", "a"),
-            ("a     b     c", "a b c"),
-            ("a   b  /  c    d  /  e   f", "a b/c d/e f"),
-            # All 30 unicode spaces
-            (CHARS_SPACES, ""),
-        )
-        for test, expected in cases:
-            result = wikiutil.normalize_pagename(test, app.cfg)
-            assert result == expected
-
-    def testUnderscoreTestCase(self):
-        """Request: normalize pagename: convert underscores to spaces and normalize whitespace.
-
-        Underscores should convert to spaces, then spaces should be
-        normalized; order is important!
-        """
-        cases = (
-            ("         ", ""),
-            ("  a", "a"),
-            ("a  ", "a"),
-            ("a  b  c", "a b c"),
-            ("a  b  /  c  d  /  e  f", "a b/c d/e f"),
-        )
-        for test, expected in cases:
-            result = wikiutil.normalize_pagename(test, app.cfg)
-            assert result == expected
-
-
-class TestGroupItems:
-
-    def testNormalizeGroupName(self):
-        """Request: normalize itemname: restrict groups to alphanumeric Unicode.
-
-        Spaces should be normalized after invalid chars are removed!
-        """
-        cases = (
-            # current ACL chars
-            ("Name,:Group", "NameGroup"),
-            # remove then normalize spaces
-            ("Name ! @ # $ % ^ & * ( ) + Group", "Name Group"),
-        )
-        for test, expected in cases:
-            # validate we are testing valid group names
-            if wikiutil.isGroupItem(test):
-                result = wikiutil.normalize_pagename(test, app.cfg)
-                assert result == expected
-
-
-def testParentItemName():
+def test_ParentItemName():
     # with no parent
     result = wikiutil.ParentItemName("itemname")
     expected = ""
@@ -172,18 +80,7 @@ def testParentItemName():
     assert result == expected
 
 
-def testdrawing2fname():
-    # with extension not in DRAWING_EXTENSIONS
-    result = wikiutil.drawing2fname("Moin_drawing.txt")
-    expected = "Moin_drawing.txt.svgdraw"
-    assert result == expected
-    # with extension in DRAWING_EXTENSIONS
-    result = wikiutil.drawing2fname("Moindir.Moin_drawing.jpg")
-    expected = "Moindir.Moin_drawing.jpg"
-    assert result == expected
-
-
-def testgetUnicodeIndexGroup():
+def test_getUnicodeIndexGroup():
     result = wikiutil.getUnicodeIndexGroup(["moin-2", "MoinMoin"])
     expected = "MOIN-2"
     assert result == expected
@@ -192,7 +89,7 @@ def testgetUnicodeIndexGroup():
         result = wikiutil.getUnicodeIndexGroup("")
 
 
-def testis_URL():
+def test_is_URL():
     sample_schemes = ["http", "https", "ftp", "ssh"]
     for scheme in sample_schemes:
         result = wikiutil.is_URL(scheme + ":MoinMoin")
@@ -206,7 +103,7 @@ def testis_URL():
     assert not result
 
 
-def testcontainsConflictMarker():
+def test_containsConflictMarker():
     # text with conflict marker
     result = wikiutil.containsConflictMarker("/!\\ '''Edit conflict - Conflict marker is present")
     assert result
@@ -216,25 +113,7 @@ def testcontainsConflictMarker():
     assert not result
 
 
-def testsplit_anchor():
-    """
-    TODO: add a test for split_anchor when we have a better
-          approach to deal with problems like "#MoinMoin#" returning ("#MoinMoin", "")
-    """
-    result = wikiutil.split_anchor("MoinMoin")
-    expected = "MoinMoin", ""
-    assert result == expected
-
-    result = wikiutil.split_anchor("MoinMoin#test_anchor|label|attr=val")
-    expected = ["MoinMoin", "test_anchor|label|attr=val"]
-    assert result == expected
-
-    result = wikiutil.split_anchor("#MoinMoin#")
-    expected = ["#MoinMoin", ""]
-    assert result == expected
-
-
-def testfile_headers():
+def test_file_headers():
     test_headers = [
         # test_file, content_type
         ("imagefile.gif", "image/gif"),
@@ -255,6 +134,7 @@ def testfile_headers():
     assert result == expected
 
 
+@pytest.mark.usefixtures("_app_ctx")
 @pytest.mark.parametrize(
     "url,expected",
     [
@@ -264,6 +144,8 @@ def testfile_headers():
         ("+history/users/roland", WikiLinkInfo(True, "frontend.history", "users/roland")),
         # internal global link (not linking to a wiki item)
         ("all", WikiLinkInfo(True, "frontend.global_views", None, True)),
+        # link with invalid path
+        ("invalid_path///", WikiLinkInfo(False)),
         # link without matching moin route
         ("+invalid/help", WikiLinkInfo(False)),
         # external link
@@ -271,7 +153,7 @@ def testfile_headers():
     ],
 )
 def test_classify_link(url, expected):
-    link_analyzer = cast(WikiLinkAnalyzer, app.link_analyzer)
+    link_analyzer = current_app.link_analyzer
     result = link_analyzer(url)
     assert result == expected
 

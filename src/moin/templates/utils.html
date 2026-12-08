@@ -4,7 +4,16 @@
     Original Moin code should be added here. Macros derived from Flatland should be added to forms.html.
 #}
 
-{% import 'forms.html' as forms %}
+{% import "forms.html" as forms with context %}
+
+{% macro nonce() -%}
+nonce="{{ csp_nonce() }}"
+{%- endmacro %}
+
+{% macro file_uploader_scripts() %}
+    <script src="{{ url_for('static', filename='js/vendor/jquery.ui.widget.js') }}" {{ nonce() }}></script>
+    <script src="{{ url_for('static', filename='js/jquery.fileupload.js') }}" {{ nonce() }}></script>
+{%- endmacro %}
 
 {# "item" must be passed because of flakey jinja2 context passing #}
 {% macro rev_navigation(rev_navigation_ids_dates, fqname, view='frontend.show_item', item=item) %}
@@ -259,8 +268,9 @@
 
 {% macro breadcrumbs(breadcrumbs, title_name) %}
     {#
-    Produce a page trail given a list of recently visited items,
-    and an optional title_name (means current view is a Navigation Link: History, Index, Tags...).
+    Produce a page trail given a list of recently visited items.
+    title_name remains an accepted argument for theme compatibility, but utility-view
+    titles such as History, Index, and Tags are not page-trail entries.
         - if an item has alias names, all alias names must be provided (themes can show, suppress or provide a rollover action)
         - if an item is not in the default namespace, the namespace will be prefixed to the item name
         - last item on page trail must show individual links to all parent items
@@ -284,7 +294,7 @@
                                 {%- if not loop.last %}
                                     <a href="{{ url_for('frontend.show_item', item_name=segment_path) }}">
                                         {{ segment_name|shorten_fqname }}
-                                    </a>
+                                    </a>/
                                 {%- else %}
                                     <a href="{{ url_for('frontend.show_item', item_name=segment_path) }}">
                                         {{ segment_name|shorten_fqname }}
@@ -294,12 +304,6 @@
                         </span>
                         {{ alias_list(aliases) }}
                     </li>
-                    {%- if title_name %}
-                        <li>
-                            <i class="fa fa-angle-double-right fa-fw"></i>
-                            {{ title_name }}
-                        </li>
-                    {%- endif %}
                 {%- endif %}
             {%- endfor %}
         {%- endif %}

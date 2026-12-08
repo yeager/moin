@@ -8,21 +8,19 @@
 MoinMoin - some common code for testing.
 """
 
-
 import socket
 from io import BytesIO
 from pathlib import Path
 import psutil
 
-from flask import g as flaskg
-
+from moin import flaskg
 from moin.constants.contenttypes import CHARSET
-from moin.constants.keys import NAME, CONTENTTYPE, NAME_EXACT
+from moin.constants.itemtypes import ITEMTYPE_DEFAULT
+from moin.constants.keys import NAME, CONTENTTYPE, ITEMTYPE, NAME_EXACT
 from moin.converters import include  # noqa # prevent a circular import
 from moin.items import Item
 from moin.utils.crypto import random_string
-from moin.utils.interwiki import CompositeName
-
+from moin.utils.names import CompositeName
 
 # Promoting the test user -------------------------------------------
 # Usually the tests run as anonymous user, but for some stuff, you
@@ -59,6 +57,8 @@ def update_item(name, meta, data):
     item = flaskg.storage.get_item(**fqname.query)
 
     meta = meta.copy()
+    if ITEMTYPE not in meta:
+        meta[ITEMTYPE] = ITEMTYPE_DEFAULT
     if NAME not in meta:
         meta[NAME] = [name]
     if CONTENTTYPE not in meta:
@@ -106,7 +106,7 @@ def get_dirs(subdir: str) -> tuple[Path, Path]:
     if not artifacts_dir.exists():
         artifacts_dir.mkdir(parents=True)
 
-    if Path(my_dir / "src").exists:
+    if Path(my_dir / "src").exists():
         # in this case we have a development environment
         moin_dir = my_dir / "src" / "moin"
     else:

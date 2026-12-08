@@ -1,10 +1,10 @@
 # Copyright: 2010 Thomas Waldmann, Jason Kirtland, Scott Wilson
+# Copyright: 2026 MoinMoin:UlrichB
 # License: see flatland license
 
 """
 MoinMoin - form helpers for Flatland/Jinja2.
 """
-
 
 from markupsafe import Markup
 import werkzeug.datastructures
@@ -48,6 +48,17 @@ def required_filter(tagname, attributes, contents, context, bind):
 
 
 required_filter.tags = {"input", "label"}  # type: ignore[attr-defined]  # function attribute
+
+
+def autocomplete_filter(tagname, attributes, contents, context, bind):
+    if bind is not None:
+        autocomplete = bind.properties.get("autocomplete")
+        if autocomplete:
+            attributes["autocomplete"] = autocomplete
+    return contents
+
+
+autocomplete_filter.tags = {"input"}  # type: ignore[attr-defined]  # function attribute
 
 
 def autofocus_filter(tagname, attributes, contents, context, bind):
@@ -97,11 +108,20 @@ error_filter = error_filter_factory()
 def make_generator():
     """Make an HTML generator."""
     return Generator(
+        markup="html",
         auto_domid=True,
         auto_for=True,
         auto_filter=True,
         markup_wrapper=Markup,
-        filters=[label_filter, button_filter, error_filter, required_filter, placeholder_filter, autofocus_filter],
+        filters=[
+            label_filter,
+            button_filter,
+            error_filter,
+            required_filter,
+            placeholder_filter,
+            autocomplete_filter,
+            autofocus_filter,
+        ],
     )
 
 

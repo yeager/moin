@@ -2,53 +2,53 @@
 # Copyright: 2007 MoinMoin:JohannesBerg
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 """
-    MoinMoin - initialize the "logging" system.
+MoinMoin - initialize the "logging" system.
 
-    WARNING
-    -------
-    Logging must be configured VERY early, before the code in log.getLogger
-    gets executed. Thus, logging is configured either by:
+WARNING
+-------
+Logging must be configured VERY early, before the code in log.getLogger
+gets executed. Thus, logging is configured either by:
 
-    a) an environment variable MOINLOGGINGCONF that contains the path/filename
-       of a logging configuration file — this method overrides all following
-       methods (except if it can't read or use that configuration, then it
-       will use c))
-    b) an explicit call to moin.log.load_config('logging.conf') —
-       you need to do this very early or a) or c) will happen before
-    c) using a built-in fallback logging configuration
+a) an environment variable MOINLOGGINGCONF that contains the path/filename
+   of a logging configuration file — this method overrides all following
+   methods (except if it can't read or use that configuration, then it
+   will use c))
+b) an explicit call to moin.log.load_config('logging.conf') —
+   you need to do this very early or a) or c) will happen before
+c) using a built-in fallback logging configuration
 
-    If logging is not yet configured, log.getLogger will do an implicit
-    configuration call — then a) or c) is done.
+If logging is not yet configured, log.getLogger will do an implicit
+configuration call — then a) or c) is done.
 
-    Usage (for wiki server admins)
-    ------------------------------
-    Either use something like this in a shell script:
-    MOINLOGGINGCONF=/path/to/logging.conf
-    export MOINLOGGINGCONF
+Usage (for wiki server admins)
+------------------------------
+Either use something like this in a shell script:
+MOINLOGGINGCONF=/path/to/logging.conf
+export MOINLOGGINGCONF
 
-    Or, modify your server adapter script (e.g., moin.cgi) to do this::
+Or, modify your server adapter script (e.g., moin.cgi) to do this::
 
-        from moin import log
-        log.load_config('contrib/logging/logfile')  # XXX please fix this path!
+    from moin import log
+    log.load_config('contrib/logging/logfile')  # XXX please fix this path!
 
-    You have to fix that path to use a logging configuration matching your
-    needs (we provide some examples in the path given there; it is relative to
-    the uncompressed Moin distribution archive — if you use a Moin package,
-    you may find it under /usr/share/moin/).
-    It is likely that you also have to edit the sample logging configurations
-    we provide (e.g., to fix the log file location).
+You have to fix that path to use a logging configuration matching your
+needs (we provide some examples in the path given there; it is relative to
+the uncompressed Moin distribution archive — if you use a Moin package,
+you may find it under /usr/share/moin/).
+It is likely that you also have to edit the sample logging configurations
+we provide (e.g., to fix the log file location).
 
-    Usage (for developers)
-    ----------------------
-    If you write code for Moin, do this at the top of your module::
+Usage (for developers)
+----------------------
+If you write code for Moin, do this at the top of your module::
 
-       from moin import log
-       logging = log.getLogger(__name__)
+   from moin import log
+   logging = log.getLogger(__name__)
 
-    This will create a logger with 'moin.your.module' as its name.
-    The logger can optionally be configured in the logging configuration.
-    If you don't configure it, some upper-level logger (e.g., the root logger)
-    will do the logging.
+This will create a logger with 'moin.your.module' as its name.
+The logger can optionally be configured in the logging configuration.
+If you don't configure it, some upper-level logger (e.g., the root logger)
+will do the logging.
 """
 
 from __future__ import annotations
@@ -58,13 +58,14 @@ import logging.config
 import logging.handlers  # needed for handlers defined there being configurable in logging.conf file
 import os
 import warnings
+import moin
 
 from io import StringIO
 
 # This is the "last resort" fallback logging configuration for the case
 # that load_config() is either not called at all or is called with a non-working
 # logging configuration.
-# See http://docs.python.org/library/logging.html#configuring-logging
+# See https://docs.python.org/library/logging.html#configuring-logging
 # We just use stderr output by default; if you want anything else,
 # you will have to configure logging.
 logging_config = """\
@@ -119,48 +120,47 @@ def _log_warning(message, category, filename, lineno, file=None, line=None):
     logger.warning(msg)
 
 
-def load_config(conf_fname=None):
-    """Load logging config from a config file."""
+def load_config(conf_fname: str | None = None) -> None:
+    """
+    Load logging configuration from a config file.
+    """
     global configured
-    err_msg = None
-    conf_fname = os.environ.get("MOINLOGGINGCONF", conf_fname)
-    if conf_fname:
+
+    load_config_error: Exception | None = None
+    if conf_fname := os.environ.get("MOINLOGGINGCONF", conf_fname):
         try:
             conf_fname = os.path.abspath(conf_fname)
             # We open the config file here to be able to give a reasonable
             # error message in case of failure (if we give the filename to
             # fileConfig(), it silently ignores unreadable files and gives
             # unhelpful error messages like "No section: 'formatters'"):
-            f = open(conf_fname)
-            try:
+            with open(conf_fname, "rt", encoding="utf-8") as f:
                 logging.config.fileConfig(f)
-            finally:
-                f.close()
             configured = True
             logger = getLogger(__name__)
             logger.debug(f'using logging configuration read from "{conf_fname}"')
-            warnings.showwarning = _log_warning
         except Exception as err:  # XXX be more precise
-            err_msg = str(err)
+            load_config_error = err
+
     if not configured:
-        # load built-in fallback logging config
+        # load built-in fallback logging configuration
         with StringIO(logging_config) as f:
             logging.config.fileConfig(f)
         configured = True
         logger = getLogger(__name__)
-        if err_msg:
-            logger.warning(f'load_config for "{conf_fname}" failed with "{err_msg}".')
-        logger.debug("using logging configuration read from built-in fallback in moin.log module!")
-        warnings.showwarning = _log_warning
+        if load_config_error:
+            logger.error(f"loading logging configuration failed: {load_config_error}")
+        logger.debug("using internal fallback logging configuration read from built-in module moin.log!")
 
-    import moin
+    warnings.showwarning = _log_warning
 
     code_path = os.path.dirname(moin.__file__)
     logger.debug(f"Running {moin.project} {moin.version} code from {code_path}")
 
 
 def getLogger(name: str | None):
-    """Wrapper around logging.getLogger, so we can do some more stuff:
+    """
+    Wrapper around logging.getLogger, so we can do some more stuff:
 
     - preprocess the logger name
     - patch log level constants into the logger object, so it can be used
@@ -185,7 +185,7 @@ class EmailHandler(logging.Handler):
         :param toaddrs: address or list of email addresses to send email to
         :param subject: Unicode email subject
         """
-        logging.Handler.__init__(self)
+        super().__init__()
         if isinstance(toaddrs, str):
             toaddrs = [toaddrs]
         self.toaddrs = toaddrs
@@ -199,10 +199,10 @@ class EmailHandler(logging.Handler):
         """
         # The app config is accessible after logging is initialized, so set the
         # arguments and make the decision to send mail or not here.
-        from flask import current_app as app
+        from moin import current_app
 
         try:
-            email_tracebacks = app.cfg.email_tracebacks
+            email_tracebacks = current_app.cfg.email_tracebacks
         except (RuntimeError, AttributeError):
             # likely: RuntimeError: working outside of application context
             # if we get that, we can't access the cfg and can't send mail anyway.
@@ -217,9 +217,9 @@ class EmailHandler(logging.Handler):
         self.in_email_handler = True
 
         try:
-            toaddrs = self.toaddrs if self.toaddrs else app.cfg.admin_emails
+            toaddrs = self.toaddrs if self.toaddrs else current_app.cfg.admin_emails
             log_level = logging.getLevelName(self.level)
-            subject = self.subject if self.subject else f"[{app.cfg.sitename}][{log_level}] Log message"
+            subject = self.subject if self.subject else f"[{current_app.cfg.sitename}][{log_level}] Log message"
             msg = self.format(record)
             from moin.mail.sendmail import sendmail
 

@@ -7,8 +7,6 @@ MoinMoin - Feed views package
 This package contains the views, templates, and static files for feeds (e.g., Atom).
 """
 
+from .views import feed
 
-from flask import Blueprint
-
-feed = Blueprint("feed", __name__)
-import moin.apps.feed.views  # noqa
+__all__ = ["feed"]

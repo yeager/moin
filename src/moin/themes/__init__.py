@@ -12,7 +12,7 @@ Helpers for rendering themed templates and UI elements.
 
 from __future__ import annotations
 
-from typing import cast, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 import os
 import urllib.request
@@ -20,42 +20,29 @@ import urllib.parse
 
 from json import dumps
 
-from flask import current_app as app
-from flask import g as flaskg
 from flask import url_for, request, session, flash
 from flask_theme import get_theme, render_theme_template
 
 from babel import Locale
 
+from moin import current_app, flaskg, log
 from moin.i18n import _, L_
 from moin import wikiutil
-from moin.constants.keys import USERID, ADDRESS, HOSTNAME, REVID, ITEMID, NAME_EXACT, ASSIGNED_TO, NAME, NAMESPACE
+from moin.constants.keys import USERID, ADDRESS, HOSTNAME, REVID, ITEMID, NAME_EXACT, NAME, NAMESPACE
 from moin.constants.contenttypes import CONTENTTYPES_MAP, CONTENTTYPE_MARKUP, CONTENTTYPE_TEXT, CONTENTTYPE_MOIN_19
 from moin.constants.misc import FLASH_REPEAT, ICON_MAP
 from moin.constants.namespaces import NAMESPACE_DEFAULT, NAMESPACE_USERS, NAMESPACE_USERPROFILES, NAMESPACE_ALL
 from moin.constants.rights import SUPERUSER
-from moin.search import SearchForm
+from moin.security.csp import get_csp_nonce
 from moin.user import User
-from moin.utils.interwiki import (
-    split_interwiki,
-    getInterwikiHome,
-    is_local_wiki,
-    is_known_wiki,
-    url_for_item,
-    CompositeName,
-    split_fqname,
-    get_fqname,
-)
-from moin.utils.forms import make_generator
+from moin.utils.interwiki import split_interwiki, getInterwikiHome, is_local_wiki, is_known_wiki, url_for_item
 from moin.utils.clock import timed
 from moin.utils.mime import Type
 from moin.utils import show_time
-
-from moin import log
+from moin.utils.names import CompositeName, get_fqname, parent_names, split_fqname
 
 if TYPE_CHECKING:
     from moin.config import WikiConfigProtocol
-    from moin.storage.middleware.protecting import ProtectingMiddleware
 
 logging = log.getLogger(__name__)
 
@@ -63,19 +50,33 @@ logging = log.getLogger(__name__)
 def get_current_theme():
     # This might be called when flaskg.user is not set up yet:
     u = getattr(flaskg, "user", None)
-    if u and u.theme_name is not None:
+    if u and u.theme_name:
         theme_name = u.theme_name
     else:
-        theme_name = app.cfg.theme_default
+        theme_name = current_app.cfg.theme_default
     try:
         return get_theme(theme_name)
     except KeyError:
-        logging.warning(f"Theme {theme_name!r} was not found; using default of {app.cfg.theme_default!r} instead.")
-        theme_name = app.cfg.theme_default
-        return get_theme(theme_name)
+        logging.warning(
+            f"Theme {theme_name!r} was not found; using default of {current_app.cfg.theme_default!r} instead."
+        )
+        theme_name = current_app.cfg.theme_default
+        try:
+            return get_theme(theme_name)
+        except KeyError:
+            # theme_name is already the configured default, so this isn't
+            # a bad per-user theme choice -- the registry itself is
+            # incomplete, e.g. flask_theme's ThemeManager.refresh() isn't
+            # thread-safe against concurrent callers (one thread's
+            # `self._themes = {}` can orphan another thread's in-progress
+            # population), which mass worker recycling on an httpd reload
+            # can trigger. Force a rescan and retry once before giving up.
+            logging.warning(f"Default theme {theme_name!r} also not found; forcing a theme registry refresh.")
+            current_app.theme_manager.refresh()
+            return get_theme(theme_name)
 
 
-def render_template(template, **context):
+def render_template(template, **context) -> str:
     return render_theme_template(get_current_theme(), template, **context)
 
 
@@ -103,8 +104,8 @@ class ThemeSupport:
 
     def __init__(self, cfg: WikiConfigProtocol):
         self.cfg = cfg
-        self.user = cast(User, flaskg.user)
-        self.storage = cast("ProtectingMiddleware", flaskg.storage)
+        self.user = flaskg.user
+        self.storage = flaskg.storage
         self.ui_lang = cfg.language_default
         self.ui_dir = cfg.content_dir
         self.user_lang = flaskg.user.language or self.ui_lang
@@ -141,7 +142,7 @@ class ThemeSupport:
                 # The request urls for short form searches and ajax searches are similar to the following:
                 # http://127.0.0.1:5000/+search?q=mtime%3A2022+rev_number%3A2
                 # http://127.0.0.1:5000/+search?q=mtime%3A2022-02&history=false&time_sorting=default&filetypes=all
-                #     %2C&boolajax=true&is_ticket= HTTP/1.1
+                #     %2C&boolajax=true HTTP/1.1
                 url = request.url
                 url = urllib.parse.unquote(url)
                 args = url.split("?q=")[1]
@@ -489,9 +490,6 @@ class ThemeSupport:
         :param names: item NAME from whoosh index, where NAME is a list
         :return: parent names (list of unicode)
         """
-        # must import here to avoid circular import error
-        from moin.storage.middleware.indexing import parent_names
-
         return parent_names(names)
 
     # Properties ##############################################################
@@ -543,7 +541,7 @@ class ThemeSupport:
         :returns: whether item pointed to by the link exists or not
         """
         item_name = itemlink
-        info = app.link_analyzer(item_name)
+        info = current_app.link_analyzer(item_name)
         if not info.is_valid:
             return False
         if info.is_global:
@@ -586,7 +584,7 @@ def get_editor_info(meta, external=False):
     name = None  # author name
     uri = None  # author homepage uri
     email = None  # pure email address of author
-    if app.cfg.show_hosts and addr:
+    if current_app.cfg.show_hosts and addr:
         # only tell ip / hostname if show_hosts is True
         if hostname:
             text = hostname[:15]  # 15 = len(ipaddr)
@@ -612,7 +610,7 @@ def get_editor_info(meta, external=False):
             email = u.email
             css = "editor mail"
         else:
-            homewiki = app.cfg.user_homewiki
+            homewiki = current_app.cfg.user_homewiki
             if is_local_wiki(homewiki):
                 css = "editor homepage local"
             else:
@@ -625,15 +623,6 @@ def get_editor_info(meta, external=False):
     if email:
         result["email"] = email
     return result
-
-
-def get_assigned_to_info(meta):
-    display_name = ""
-    userid = meta.get(ASSIGNED_TO)
-    if userid:
-        u = User(userid)
-        display_name = u.display_name or u.name0
-    return display_name
 
 
 def shorten_fqname(fqname, length=25):
@@ -763,20 +752,34 @@ def time_datetime(dt):
     return show_time.format_date_time(dt)
 
 
-def setup_jinja_env():
-    app.jinja_env.filters["shorten_fqname"] = shorten_fqname
-    app.jinja_env.filters["shorten_item_name"] = shorten_item_name
-    app.jinja_env.filters["shorten_id"] = shorten_id
-    app.jinja_env.filters["contenttype_to_class"] = contenttype_to_class
-    app.jinja_env.filters["json_dumps"] = dumps
-    app.jinja_env.filters["shorten_ctype"] = shorten_ctype
-    app.jinja_env.filters["time_hh_mm"] = time_hh_mm
-    app.jinja_env.filters["time_datetime"] = time_datetime
+def css_escape(s: str) -> str:
+    """
+    Escape non-printable CSS characters.
+    Ref: <https://www.w3.org/TR/CSS2/syndata.html#escaped-characters>
+    """
+
+    def _esc_char(c):
+        return c if c.isprintable() else "\\{:06x}".format(ord(c))
+
+    return "".join(_esc_char(c) for c in s)
+
+
+def setup_jinja_env(jinja_env):
+    jinja_env.filters["shorten_fqname"] = shorten_fqname
+    jinja_env.filters["shorten_item_name"] = shorten_item_name
+    jinja_env.filters["shorten_id"] = shorten_id
+    jinja_env.filters["contenttype_to_class"] = contenttype_to_class
+    jinja_env.filters["json_dumps"] = dumps
+    jinja_env.filters["shorten_ctype"] = shorten_ctype
+    jinja_env.filters["time_hh_mm"] = time_hh_mm
+    jinja_env.filters["time_datetime"] = time_datetime
+    jinja_env.filters["css_escape"] = css_escape
     # please note that these filters are installed by flask-babel:
     # datetimeformat, dateformat, timeformat, timedeltaformat
 
-    app.jinja_env.globals.update(
+    jinja_env.globals.update(
         {
+            "csp_nonce": get_csp_nonce,
             # please note that flask-babel/jinja2.ext installs:
             # _, gettext, ngettext
             "isinstance": isinstance,
@@ -784,22 +787,13 @@ def setup_jinja_env():
             "Type": Type,
             # please note that flask-theme installs:
             # theme, theme_static
-            "theme_supp": ThemeSupport(app.cfg),
-            "user": flaskg.user,
-            "storage": flaskg.storage,
-            "clock": flaskg.clock,
-            "cfg": app.cfg,
-            "item_name": request.view_args.get("item_name", ""),
             "url_for_item": url_for_item,
             "get_fqname": get_fqname,
             "get_editor_info": lambda meta: get_editor_info(meta),
-            "get_assigned_to_info": lambda meta: get_assigned_to_info(meta),
             "utctimestamp": lambda dt: utctimestamp(dt),
-            "gen": make_generator(),
-            "search_form": SearchForm.from_defaults(),
         }
     )
 
     # if Jinja whitespace control options are turned on, it becomes obvious why the default is off
-    # app.jinja_env.trim_blocks = True
-    # app.jinja_env.lstrip_blocks = True
+    # current_app.jinja_env.trim_blocks = True
+    # current_app.jinja_env.lstrip_blocks = True

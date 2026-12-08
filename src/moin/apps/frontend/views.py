@@ -6,7 +6,7 @@
 # Copyright: 2010 MoinMoin:DiogenesAugusto
 # Copyright: 2001 Richard Jones <richard@bizarsoftware.com.au>
 # Copyright: 2001 Juergen Hermann <jh@web.de>
-# Copyright: 2023-2025 MoinMoin:UlrichB
+# Copyright: 2023-2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -15,6 +15,9 @@ MoinMoin - Frontend views
 Views that render the pages and actions a typical wiki user sees.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 import os
 import re
@@ -26,22 +29,27 @@ import threading
 import urllib.request
 import urllib.parse
 import urllib.error
+
+from ast import literal_eval
 from io import BytesIO
 from datetime import datetime
 from datetime import timezone
 from collections import namedtuple
 from functools import wraps, partial
+from itertools import chain
 
+from werkzeug.exceptions import BadRequest
 from werkzeug.utils import secure_filename
 
-from flask import request, url_for, flash, Response, make_response, redirect, abort, jsonify, session
-from flask import current_app as app
-from flask import g as flaskg
+from flask import Blueprint, Response
+from flask import request, url_for, flash, make_response, redirect, abort, jsonify, session
 from flask_babel import format_datetime
 from flask_theme import get_themes_list
 
 from flatland import Form
 from flatland.validation import Validator
+
+from jinja2 import TemplateNotFound
 
 from markupsafe import Markup
 
@@ -52,17 +60,23 @@ from whoosh.query import Term, Prefix, And, Or, Not, DateRange
 from whoosh.query.qcore import QueryError, TermNotFound
 from whoosh.analysis import StandardAnalyzer
 
-from moin.i18n import _, L_
-from moin.themes import render_template, contenttype_to_class, get_editor_info
-from moin.apps.frontend import frontend
+from moin import current_app, flaskg, log
+from moin.constants.contenttypes import *  # noqa
+from moin.constants.forms import WIDGET_HIDDEN
+from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_NONEXISTENT
+from moin.constants.keys import *  # noqa
+from moin.constants.misc import FLASH_REPEAT
+from moin.constants.namespaces import *  # noqa
+from moin.constants.rights import SUPERUSER
+from moin.converters import default_registry as reg
 from moin.forms import (
+    Boolean,
     OptionalText,
     RequiredText,
-    URL,
     YourEmail,
     RequiredPassword,
     Checkbox,
-    InlineCheckbox,
+    # InlineCheckbox,
     Select,
     Names,
     Tags,
@@ -76,59 +90,52 @@ from moin.forms import (
     validate_name,
     NameNotValidError,
 )
+from moin.i18n import _, L_
 from moin.items import (
     BaseChangeForm,
     Item,
+    ItemDeletionResult,
     NonExistent,
     NameNotUniqueError,
     MissingParentError,
     FieldNotUniqueError,
-    get_itemtype_specific_tags,
     CreateItemForm,
     find_matches,
 )
 from moin.items.content import content_registry, conv_serialize
-from moin.items.ticket import AdvancedSearchForm, render_comment_data
-from moin import user
-from moin.constants.keys import *  # noqa
-from moin.constants.namespaces import *  # noqa
-from moin.constants.itemtypes import ITEMTYPE_DEFAULT, ITEMTYPE_TICKET, ITEMTYPE_NONEXISTENT
-from moin.constants.contenttypes import *  # noqa
-from moin.constants.rights import SUPERUSER
-from moin.constants.misc import FLASH_REPEAT
-from moin.utils import crypto, rev_navigation, close_file, show_time, utcfromtimestamp
-from moin.utils.crypto import make_uuid, hash_hexdigest
-from moin.utils.interwiki import url_for_item, split_fqname, CompositeName
-from moin.utils.mime import Type, type_moin_document
-from moin.utils.tree import html, docbook
 from moin.search import SearchForm
 from moin.search.analyzers import item_name_analyzer
+from moin.security.csp import add_csp_headers
 from moin.signalling import item_displayed, item_modified
-from moin.storage.middleware.protecting import AccessDenied, gen_fqnames
-from moin.converters import default_registry as reg
+from moin.storage.middleware.exceptions import AccessDenied
 from moin.storage.middleware.validation import validate_data
-import moin.utils.mimetype as mime_type
+from moin.themes import render_template, contenttype_to_class, get_editor_info
+from moin.user import create_user, normalize_username, search_users, User
+from moin.utils import crypto, rev_navigation, close_file, show_time, utcfromtimestamp
+from moin.utils.crypto import make_uuid, hash_hexdigest
+from moin.utils.interwiki import url_for_item
+from moin.utils.markup import safe_markup
+from moin.utils.mime import Type, type_moin_document
+from moin.utils.mimetype import MimeType
+from moin.utils.names import CompositeName, gen_fqnames, split_fqname
+from moin.utils.render import RenderContext
+from moin.utils.tree import html, docbook, xlink, xml
 
-from moin import log
+if TYPE_CHECKING:
+    from werkzeug.wrappers import Response as ResponseBase
 
-logging = log.getLogger(__name__)
+logger = log.getLogger(__name__)
 
+cspreport_logger = log.getLogger("cspreport")
 
 jfu_server_lock = threading.Lock()
 
-
-@frontend.route("/+dispatch", methods=["GET"])
-def dispatch():
-    args = request.values.to_dict()
-    endpoint = str(args.pop("endpoint"))
-    # filter args given to url_for, so that no unneeded args end up in query string:
-    args = {k: args[k] for k in args if app.url_map.is_endpoint_expecting(endpoint, k)}
-    return redirect(url_for(endpoint, **args))
+frontend = Blueprint("frontend", __name__)
 
 
 @frontend.route("/")
 def show_root():
-    item_name = app.cfg.root_mapping.get(NAMESPACE_DEFAULT, app.cfg.default_root)
+    item_name = current_app.cfg.root_mapping.get(NAMESPACE_DEFAULT, current_app.cfg.default_root)
     return redirect(url_for_item(item_name))
 
 
@@ -152,10 +159,12 @@ Disallow: /+delete/
 Disallow: /+destroy/
 Disallow: /+diff/
 Disallow: /+diffraw/
-Disallow: /+dispatch/
 Disallow: /+dom/
 Disallow: /+download/
+Disallow: /+feed
 Disallow: /+forwardrefs/
+Disallow: /+highlight
+Disallow: /+history
 Disallow: /+index/
 Disallow: /+jfu-server/
 Disallow: /+login
@@ -206,7 +215,7 @@ class LookupForm(Form):
     itemtransclusions = OptionalText.using(label="itemtransclusions")
     refs = OptionalText.using(label="refs")
     tags = Tags.using(optional=True).using(label="tags")
-    history = InlineCheckbox.using(label=L_("search also in non-current revisions"))
+    # history = InlineCheckbox.using(label=L_("search also in non-current revisions"))
     submit_label = L_("Lookup")
 
 
@@ -292,36 +301,62 @@ def lookup():
     return Response(html, status)
 
 
-@frontend.route("/+cspreport/log", methods=["POST"])
+@frontend.route("/+cspreport/log", methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"])
 def cspreport():
     """
     content security policy report receiver
+
+    Registered for all methods, not just POST, so this exact rule -- not
+    the generic show_item catch-all -- is the one Werkzeug matches for
+    /+cspreport/log regardless of method. before_wiki()/teardown_wiki()
+    skip environment setup for this path unconditionally, so falling
+    through to show_item for a non-POST request would crash on missing
+    setup (e.g. flaskg.storage) instead of cleanly rejecting the request.
     """
+    if request.method != "POST":
+        abort(405)
+
     if request.content_type not in ["application/csp-report"]:
-        abort(400, f"Invalid content type '{request.content_type}'.")
+        abort(400, f"Invalid content type '{request.content_type}' for CSP report.")
+
     if not limit_csp_reports():
         try:
             csp_report = json.loads(request.data.decode("UTF-8"))["csp-report"]
-            logging.warning(f"{request.remote_addr} {request.content_type}: {csp_report}")
-        except json.JSONDecodeError as e:
-            logging.error(f"Got CSP report with invalid JSON syntax: {e}")
+            cspreport_logger.info(f"{request.remote_addr} {request.content_type}: {csp_report}")
+        except (json.JSONDecodeError, KeyError, UnicodeDecodeError) as e:
+            logger.warning(f"Got CSP report with invalid JSON: {e}")
+
     return Response("", 204)
 
 
-def limit_csp_reports():
+def limit_csp_reports() -> bool:
     """
-    Check number of reports logged today, if limit is set and reached return True
+    Checks if the number of CSP reports logged today has reached the configured limit.
+    If the configured limit has a negative value, logging is not limited at all.
     """
-    if app.cfg.content_security_policy_limit_per_day > 0:
-        app.csp_count += 1
+    cfg = current_app.cfg
+
+    # a negative value means there is no limit
+    if (limit_per_day := cfg.content_security_policy_limit_per_day) < 0:
+        return False
+
+    if limit_per_day > 0:
+
+        current_app.csp_count += 1
         current_date = datetime.now().strftime("%Y%m%d")
-        if app.csp_last_date != current_date:  # reset counter on a new day
-            app.csp_last_date = current_date
-            app.csp_count = 1
-        if app.csp_count == app.cfg.content_security_policy_limit_per_day:
-            logging.warning("Last csp report today, skipping further reports, limit reached.")
-        if app.csp_count <= app.cfg.content_security_policy_limit_per_day:
+
+        # reset counter on a new day
+        if current_app.csp_last_date != current_date:
+            current_app.csp_last_date = current_date
+            current_app.csp_count = 1
+
+        # log when reached the limit
+        if current_app.csp_count == limit_per_day:
+            logger.info("Last CSP report for today, skipping further reports, limit reached.")
+
+        if current_app.csp_count <= limit_per_day:
             return False
+
     return True
 
 
@@ -411,7 +446,7 @@ def parse_scoped_query(query):
     If no scope is found, returns (None, query).
     """
     if not query:
-        return None, None
+        return None, query
     if query.startswith(">"):
         parts = query[1:].split(None, 1)
         if len(parts) == 2:
@@ -452,15 +487,17 @@ def search():
     terms = []
     trash = request.args.get("trash", "false")
     leading_ns = ""
+
     if ajax:
         query = request.args.get("q")
+        if not query:
+            query = ""
         history = request.args.get("history") == "true"
         time_sorting = request.args.get("time_sorting")
         if time_sorting == "default":
             time_sorting = False
         filetypes = request.args.get("filetypes")
         namespaces = request.args.get("namespaces")
-        is_ticket = bool(request.args.get("is_ticket"))
         if filetypes:
             filetypes = filetypes.split(",")[:-1]  # To remove the extra '' at the end of the list
         if namespaces:
@@ -468,8 +505,12 @@ def search():
             namespaces = ["" if ns == NAMESPACE_UI_DEFAULT else ns for ns in namespaces]
     else:
         query = search_form["q"].value
+        if not query:
+            query = ""
         history = bool(request.values.get("history"))
+
     best_match = False
+
     # we test for query in case this is a test run
     if query and query.startswith("\\"):
         best_match = True
@@ -482,7 +523,7 @@ def search():
     if item_name:
         in_parts = item_name.split("/", 1)
         if len(in_parts) > 1:
-            is_ns = [x[0] for x in app.cfg.namespace_mapping if x[0] == in_parts[0]]
+            is_ns = [x[0] for x in current_app.cfg.namespace_mapping if x[0] == in_parts[0]]
             if is_ns:
                 if is_ns[0] not in [NAMESPACE_USERPROFILES, NAMESPACE_DEFAULT]:
                     leading_ns = is_ns[0]
@@ -494,13 +535,20 @@ def search():
         analyzer = StandardAnalyzer()
         omitted_words = [token.text for token in analyzer(query) if token.stopped]
         idx_name = ALL_REVS if history else LATEST_REVS
+        # NAMENGRAM/SUMMARYNGRAM/CONTENTNGRAM only exist in the LATEST_REVS
+        # schema, not ALL_REVS -- including them while searching history
+        # raises KeyError deep inside whoosh's query matcher.
+        ngram_fields = [NAMENGRAM, SUMMARYNGRAM, CONTENTNGRAM] if idx_name == LATEST_REVS else []
         if best_match:
-            qp = flaskg.storage.query_parser([NAMES, NAMENGRAM], idx_name=idx_name)
+            qp = flaskg.storage.query_parser([NAMES, *ngram_fields], idx_name=idx_name)
         else:
-            qp = flaskg.storage.query_parser(
-                [NAMES, NAMENGRAM, TAGS, SUMMARY, SUMMARYNGRAM, CONTENT, CONTENTNGRAM, COMMENT], idx_name=idx_name
-            )
-        q = qp.parse(query)
+            qp = flaskg.storage.query_parser([NAMES, TAGS, SUMMARY, CONTENT, COMMENT, *ngram_fields], idx_name=idx_name)
+        try:
+            q = qp.parse(query)
+        except Exception:
+            flash(_("""QueryError: invalid search term: {search_term}""").format(search_term=query), "error")
+            return render_template("search.html", query=query, medium_search_form=search_form, item_name=item_name)
+
         if trash == "false":
             q = And([q, Not(Term(TRASH, True))])
         if namespaces:
@@ -530,9 +578,16 @@ def search():
             except QueryError:
                 flash(_("""QueryError: invalid search term: {search_term}""").format(search_term=q), "error")
                 return render_template("search.html", query=query, medium_search_form=search_form, item_name=item_name)
+            # re.error, not re.PatternError: the latter is only available on Python 3.13+
+            # (a more clearly-named alias for re.error), and moin supports 3.11 and 3.12
+            # too, where referencing it here would itself raise an unhandled AttributeError.
+            except re.error:
+                flash(_("""QueryError: invalid regex in search term: {search_term}""").format(search_term=q), "error")
+                return render_template("search.html", query=query, medium_search_form=search_form, item_name=item_name)
             except TermNotFound:
                 flash(_("""TermNotFound: field is not indexed: {search_term}""").format(search_term=q), "error")
                 return render_template("search.html", query=query, medium_search_form=search_form, item_name=item_name)
+
             flaskg.clock.stop("search")
 
             if best_match and results:
@@ -549,7 +604,6 @@ def search():
                     whoosh_query=q,
                     flaskg=flaskg,
                     subitem_target=item_name,
-                    is_ticket=is_ticket,
                 )
             else:
                 html = render_template(
@@ -645,9 +699,9 @@ def get_item_permissions(fqname, item):
 # The second form only accepts GET since modifying a historical revision is not allowed.
 @frontend.route("/<itemname:item_name>", defaults=dict(rev=CURRENT), methods=["GET", "POST"])
 @frontend.route("/+show/+<rev>/<itemname:item_name>", methods=["GET"])
-def show_item(item_name, rev):
+def show_item(item_name: str, rev: str) -> ResponseBase | str:
     fqname = split_fqname(item_name)
-    item_displayed.send(app._get_current_object(), fqname=fqname)
+    item_displayed.send(current_app._get_current_object(), fqname=fqname)
     if not fqname.value and fqname.field == NAME_EXACT:
         fqname = fqname.get_root_fqname()
         return redirect(url_for_item(fqname))
@@ -661,16 +715,15 @@ def show_item(item_name, rev):
     except AccessDenied:
         abort(403)
     except FieldNotUniqueError:
-        revs = flaskg.storage.documents(**fqname.query)
-        fq_names = []
-        for rev in revs:
-            fq_names.extend(rev.fqnames)
+        revisions = flaskg.storage.documents(**fqname.query)
+        fq_names: list[CompositeName] = []
+        for revision in revisions:
+            fq_names.extend(revision.fqnames)
         return render_template(
             "link_list_no_item_panel.html",
             headline=_("Items with {field} {value}").format(field=fqname.field, value=fqname.value),
             fqname=fqname,
             fq_names=fq_names,
-            item_is_deleted=item_is_deleted,
         )
     close_file(item.rev.data)
     return result
@@ -688,7 +741,7 @@ def show_dom(item):
         status = 404
     else:
         status = 200
-    content = render_template("dom.xml", data_xml=Markup(item.content._render_data_xml()))
+    content = render_template("dom.xml", data_xml=safe_markup(item.content.render_data_xml()))
     return Response(content, status, mimetype="text/xml")
 
 
@@ -709,7 +762,7 @@ def indexable(item_name, rev):
 
 @presenter("highlight")
 def highlight_item(item):
-    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.fqname)
+    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
     item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
     item_may = get_item_permissions(item.fqname, item)
     try:
@@ -718,7 +771,7 @@ def highlight_item(item):
             item=item,
             item_name=item.name,
             fqname=item.fqname,
-            data_text=Markup(item.content._render_data_highlight()),
+            data_text=safe_markup(item.content.render_data_highlight()),
             rev=item.rev,
             rev_navigation_ids_dates=rev_navigation_ids_dates,
             meta=item._meta_info(),
@@ -733,7 +786,7 @@ def highlight_item(item):
 
 @presenter("meta", add_trail=True)
 def show_item_meta(item):
-    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.fqname)
+    rev_navigation_ids_dates = rev_navigation.prior_next_revs(request.view_args["rev"], item.meta[ITEMID])
     item_is_deleted = flash_if_item_deleted(item.fqname.fullname, item.rev.meta[REVID], item)
     item_may = get_item_permissions(item.fqname, item)
     ret = render_template(
@@ -757,29 +810,29 @@ def show_item_meta(item):
 def content_item(item_name: str, rev: str):
     """same as show_item, but we only show the content"""
     fqname = split_fqname(item_name)
-    item_displayed.send(app, fqname=fqname)
+    item_displayed.send(current_app, fqname=fqname)
     try:
         item = Item.create(item_name, rev_id=rev)
     except AccessDenied:
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    return render_template("content.html", item_name=item.name, data_rendered=Markup(item.content._render_data()))
+    return render_template("content.html", item_name=item.name, data_rendered=safe_markup(item.content.render_data()))
 
 
 @frontend.route("/+slideshow/<itemname:item_name>", defaults=dict(rev=CURRENT))
 def slide_item(item_name, rev):
     """same as show_item, but we only show the content"""
     fqname = split_fqname(item_name)
-    item_displayed.send(app, fqname=fqname)
+    item_displayed.send(current_app, fqname=fqname)
     try:
         item = Item.create(item_name, rev_id=rev)
     except AccessDenied:
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    data_rendered = Markup(item.content._render_data_slide())
-    return render_template("slideshow.html", item_name=item.name, data_rendered=data_rendered)
+    data_rendered = safe_markup(item.content.render_data_slide())
+    return render_template("slideshow.html", item_name=item.name, fqname=item.fqname, data_rendered=data_rendered)
 
 
 @presenter("get")
@@ -847,12 +900,12 @@ def convert_item(item_name):
                 item.contenttype in CONTENTTYPE_NO_EXPANSION and form["new_type"].value in CONTENTTYPE_NO_EXPANSION
             ):
                 # expand DOM only when converting to dissimilar item types (moin and creole are similar)
-                dom = item.content._expand_document(dom)
+                dom = item.content._expand_document(dom, RenderContext())
 
-        conv_out = reg.get(type_moin_document, Type(form["new_type"].value))
+        conv_out = reg.get(type_moin_document, Type(form["new_type"].value), context=RenderContext())
         out = conv_out(dom)
     except Exception:
-        logging.exception("Error converting item: %s", item.fqname)
+        logger.exception("Error converting item: %s", item.fqname)
         flash(L_("Item conversion failed"), "error")
         return redirect(url_for_item(**item.fqname.split))
     meta = dict(item.meta)
@@ -861,8 +914,8 @@ def convert_item(item_name):
         out = conv_serialize(out, {html.namespace: ""})
         meta[CONTENTTYPE] = "text/html;charset=utf-8"
     elif form["new_type"].value == "application/docbook+xml;charset=utf-8":
-        namespaces = {docbook.namespace: ""}
-        out = conv_serialize(out, namespaces)
+        namespaces = {docbook.namespace: "", xlink.namespace: "xlink", xml.namespace: "xml"}
+        out = conv_serialize(out, namespaces, "xml")
         meta[CONTENTTYPE] = form["new_type"].value
     else:
         meta[CONTENTTYPE] = form["new_type"].value
@@ -890,7 +943,7 @@ def convert_item(item_name):
         return_rev=True,
     )
     item_modified.send(
-        app,
+        current_app,
         fqname=meta[NAME][0],
         action=ACTION_CONVERT,
         data=BytesIO(content),
@@ -991,7 +1044,7 @@ class RenameItemForm(TargetChangeForm):
 @frontend.route("/+create", methods=["POST"])
 def create_item():
     """
-    A user has corrected an invalid item name keyed into the +index > Create dialog or brower's URL.
+    A user has corrected an invalid item name keyed into the +index > Create dialog or browser's URL.
     """
     form = CreateItemForm.from_flat(request.form)
     item_name = form["target"]
@@ -1024,7 +1077,7 @@ def revert_item(item_name, rev):
         fqname=item.fqname,
         rev_id=rev,
         form=form,
-        data_rendered=Markup(item.content._render_data()),
+        data_rendered=safe_markup(item.content.render_data()),
     )
     close_file(item.rev.data)
     return ret
@@ -1076,7 +1129,7 @@ def rename_item(item_name):
         subitem_names=subitem_names,
         fqname=item.fqname,
         form=form,
-        data_rendered=Markup(item.content._render_data()),
+        data_rendered=safe_markup(item.content.render_data()),
         len=len,
         may=item_may,
     )
@@ -1102,7 +1155,7 @@ def delete_item(item_name):
         item_names = tuple(x + "/" for x in item.names)
         subitem_names = [y for x in subitems for y in x.meta[NAME] if y.startswith(item_names)]
 
-        data_rendered = Markup(item.content._render_data())
+        data_rendered = safe_markup(item.content.render_data())
         alias_names = set(item.names) - {item_name}
     elif request.method == "POST":
         form = DeleteItemForm.from_flat(request.form)
@@ -1130,31 +1183,10 @@ def delete_item(item_name):
     return ret
 
 
-@frontend.route("/+ajaxdelete/<itemname:item_name>", methods=["POST"])
-@frontend.route("/+ajaxdelete", defaults=dict(item_name=""), methods=["POST"])
-def ajaxdelete(item_name):
-    return ajaxdestroy(item_name, req="delete")
+def _delete_items(itemnames: list[str], comment: str, do_subitems: bool, do_destroy: bool) -> ItemDeletionResult:
 
+    result = ItemDeletionResult()
 
-@frontend.route("/+ajaxdestroy/<itemname:item_name>", methods=["POST"])
-@frontend.route("/+ajaxdestroy", defaults=dict(item_name=""), methods=["POST"])
-def ajaxdestroy(item_name, req="destroy"):
-    """
-    Handles both ajax delete and ajax destroy.
-
-    Incoming item_name not currently used, contains parent name of items to be deleted/destroyed or ''.
-
-    Json response object includes these lists:
-        - itemnames: list of item names and subnames successfully deleted/destroyed in url format
-        - messages: formatted success/fail message for each item processed
-    """
-    args = request.values.to_dict()
-    comment = args.get("comment")
-    itemnames = args.get("itemnames")
-    do_subitems = True if args.get("do_subitems") == "true" else False
-    itemnames = json.loads(itemnames)
-    response = {"itemnames": [], "messages": []}
-    messages = []
     for itemname_url in itemnames:
         itemname = urllib.parse.unquote(itemname_url)  # itemname is url quoted str
         try:
@@ -1162,47 +1194,212 @@ def ajaxdestroy(item_name, req="destroy"):
             if isinstance(item, NonExistent):
                 # we should not try to destroy a nonexistent item,
                 # user probably checked a subitem and checked do subitems
-                response["messages"].append(
-                    _("Item '{bad_name}' does not exist or you do not have permission to access it.").format(
-                        bad_name=item.name
-                    )
+                message = _("Item '{bad_name}' does not exist or you do not have permission to access it.").format(
+                    bad_name=item.name
                 )
+                result.messages.append(message)
                 continue
-            subitem_names = []
-            if req == "destroy":
+
+            if do_destroy:
+                subitem_names: list[str] = []
                 if do_subitems:
                     subitems = item.get_subitem_revs()
                     # if subitem has alias of unselected sibling or ancester, it will be included
-                    subitem_names = [x.meta.revision.names for x in subitems]
-                messages, subitem_names = item.destroy(
-                    comment=comment, destroy_item=True, subitem_names=subitem_names, ajax=True
-                )
+                    subitem_names += chain.from_iterable([x.meta.revision.names for x in subitems])
+                result += item.destroy(comment=comment, destroy_item=True, subitem_names=subitem_names)
                 log_destroy_action(item, subitem_names, comment)
+                result.itemnames += subitem_names
             else:
                 try:
-                    messages, subitem_names = item.delete(comment, do_subitems=do_subitems, ajax=True)
+                    result += item.delete(comment, do_subitems=do_subitems)
                 except AccessDenied:
                     # some deletes may have succeeded, one failed, there may be unprocessed items
                     msg = _("Access denied for a subitem of {bad_name}, check History for status.").format(
                         bad_name=itemname
                     )
-                    response["messages"].append(msg)
-            response["messages"] += messages
-            response["itemnames"] += subitem_names + itemnames
+                    result.messages.append(msg)
+            result.itemnames += itemnames
+            close_file(item.rev.data)
         except AccessDenied:
-            response["messages"].append(_("Access denied processing '{bad_name}'.").format(bad_name=itemname))
-    return jsonify(response)
+            result.messages.append(_("Access denied processing '{bad_name}'.").format(bad_name=itemname))
+
+    return result
 
 
-@frontend.route("/+ajaxmodify/<itemname:item_name>", methods=["POST"])
+def _ajax_delete_request() -> tuple[list[str], str, bool]:
+    """Validate and extract the common JSON fields for ajaxdelete/ajaxdestroy.
+
+    Raises 400 when the request is not a JSON object, or when the
+    itemnames/comment fields are missing or have the wrong shape,
+    instead of letting an assert, a bare dict lookup, or a non-string
+    itemname turn into an unhandled 500 downstream.
+    """
+    if not request.is_json:
+        abort(400, "Expected a JSON request body")
+    data = request.json
+    if not isinstance(data, dict):
+        abort(400, "Expected a JSON object")
+    itemnames = data.get("itemnames")
+    comment = data.get("comment")
+    if not isinstance(itemnames, list) or not isinstance(comment, str):
+        abort(400, "Missing itemnames or comment")
+    if not all(isinstance(itemname, str) for itemname in itemnames):
+        abort(400, "Non-string itemname")
+    do_subitems = data.get("do_subitems", False)
+    return itemnames, comment, do_subitems
+
+
+@frontend.route("/+ajaxdelete", defaults=dict(item_name=""), methods=["POST"])
+@frontend.route("/+ajaxdelete/<itemname:item_name>", methods=["POST"])
+def ajaxdelete(item_name: str) -> Response:
+    """
+    Handles an ajax delete request.
+
+    Incoming item_name not currently used, contains parent name of items to be deleted/destroyed or ''.
+
+    JSON response object includes these lists:
+        - itemnames: list of item names and subnames successfully deleted/destroyed in url format
+        - messages: formatted success/fail message for each item processed
+    """
+    itemnames, comment, do_subitems = _ajax_delete_request()
+    result = _delete_items(itemnames, comment, do_subitems, do_destroy=False)
+    return jsonify(result.as_dict())
+
+
+@frontend.route("/+ajaxdestroy", defaults=dict(item_name=""), methods=["POST"])
+@frontend.route("/+ajaxdestroy/<itemname:item_name>", methods=["POST"])
+def ajaxdestroy(item_name: str) -> Response:
+    """
+    Handles an ajax destroy request.
+
+    Incoming item_name not currently used, contains parent name of items to be deleted/destroyed or ''.
+
+    JSON response object includes these lists:
+        - itemnames: list of item names and subnames successfully deleted/destroyed in url format
+        - messages: formatted success/fail message for each item processed
+    """
+    itemnames, comment, do_subitems = _ajax_delete_request()
+    result = _delete_items(itemnames, comment, do_subitems, do_destroy=True)
+    return jsonify(result.as_dict())
+
+
+def _create_item_from_file_upload(item_name, data_file):
+    message = ""
+    base_file_name = os.path.basename(data_file.filename)
+    file_name = secure_filename(base_file_name)
+    if file_name != base_file_name:
+        message = _("File Successfully uploaded and renamed from {bad_name} to {good_name}. ").format(
+            bad_name=base_file_name, good_name=file_name
+        )
+    subitem_name = file_name
+    item_name = f"{item_name}/{subitem_name}" if item_name else subitem_name
+    mt = MimeType.from_filename(file_name)
+    contenttype = mt.content_type(charset="utf-8")
+    small_meta = {CONTENTTYPE: contenttype}
+
+    details = dict(file=item_name, name=subitem_name, message=message, contenttype=contenttype_to_class(contenttype))
+
+    valid = validate_data(small_meta, data_file.stream)
+    if not valid:
+        message = _(
+            "UnicodeDecodeError, upload failed, not a text file, nothing saved: '{file_name}'. "
+            "Try changing the name."
+        ).format(file_name=file_name)
+        details["message"] = message
+        return None, details
+
+    with jfu_server_lock:
+        try:
+            item = Item.create(item_name)
+            if not isinstance(item, NonExistent):
+                message += _("File Successfully uploaded, existing file overwritten: '{file_name}'.").format(
+                    file_name=file_name
+                )
+            revid, size = item.modify({"itemtype": ITEMTYPE_DEFAULT}, data_file.stream, contenttype_guessed=contenttype)
+        except AccessDenied:
+            # return 200 status with error message
+            message = _("Permission denied, upload failed: '{file_name}'.").format(file_name=file_name)
+            details["message"] = message
+            return None, details
+
+    item_modified.send(current_app, fqname=item.fqname, action=ACTION_SAVE, new_meta=item.meta)
+
+    message = _("File Successfully uploaded: '{item_name}'.").format(item_name=item_name)
+    details["message"] = message
+    details["revid"] = revid
+    details["size"] = str(size)
+
+    return item, details
+
+
 @frontend.route("/+ajaxmodify", methods=["POST"], defaults=dict(item_name=""))
+@frontend.route("/+ajaxmodify/<path:item_name>", methods=["POST"])
 def ajaxmodify(item_name):
-    newitem = request.values.get("newitem")
-    if not newitem:
-        abort(404, item_name)
+    new_name = request.values.get("new_name")
+    if not new_name:
+        abort(404, new_name)
     if item_name:
-        newitem = item_name + "/" + newitem
-    return redirect(url_for_item(newitem))
+        new_name = f"{item_name}/{new_name}"
+    return redirect(url_for_item(new_name))
+
+
+def _get_subitems(item_names: list[str], action_auth: str):
+
+    all_alias_names: set[str] = set()
+    all_subitem_names: set[str] = set()
+    all_selected_names: set[str] = set()
+    all_rejected_names: set[str] = set()
+
+    for item_name in item_names:
+        item_name = urllib.parse.unquote(item_name)
+        try:
+            item = Item.create(item_name, rev_id=CURRENT)
+        except AccessDenied:
+            abort(403)  # should never happen
+
+        if isinstance(item, NonExistent):
+            # user deletes item with alias, then tries to delete same item with other alias
+            all_rejected_names.add(item_name)
+            continue
+
+        fqname = item.fqname
+        if action_auth == "destroy":
+            if not flaskg.user.may.destroy(fqname):
+                # user can read this item, but not destroy
+                all_rejected_names.add(item_name)
+                continue
+        else:
+            if not flaskg.user.may.write(fqname):
+                # user can read this item, but not delete
+                all_rejected_names.add(item_name)
+                continue
+
+        alias_names = []
+        subitems = list(item.get_subitem_revs())
+
+        # TODO: add check for delete/destroy auth, add to rejected names,
+        # subitems may have alias names pointing to sibling or parent of user selected items
+
+        if fqname.namespace:
+            namespace_prefix = f"{fqname.namespace}/"  # used to build fullname for aliases and subitems
+        else:
+            namespace_prefix = ""
+
+        subitem_names = [f"{namespace_prefix}{y}" for x in subitems for y in x.meta[NAME]]
+
+        if not [item.name] == item.names:
+            alias_names = [f"{namespace_prefix}{x}" for x in item.names if not x == item.name]
+
+        all_alias_names.update(alias_names)
+        all_subitem_names.update(subitem_names)
+        all_selected_names.add(item_name)
+
+    return {
+        "subitem_names": sorted(list(all_subitem_names)),
+        "alias_names": list(all_alias_names),
+        "selected_names": list(all_selected_names),
+        "rejected_names": list(all_rejected_names),
+    }
 
 
 @frontend.route("/+ajaxsubitems", methods=["POST"])
@@ -1216,60 +1413,14 @@ def ajaxsubitems():
     """
     item_names = request.values.getlist("item_names[]")
     action_auth = request.values.get("action_auth")
-    all_alias_names = []
-    all_subitem_names = []
-    all_selected_names = []
-    all_rejected_names = []
-    for item_name in item_names:
-        item_name = urllib.parse.unquote(item_name)
-        try:
-            item = Item.create(item_name, rev_id=CURRENT)
-        except AccessDenied:
-            abort(403)  # should never happen
-        if isinstance(item, NonExistent):
-            # user deletes item with alias, then tries to delete same item with other alias
-            all_rejected_names.append(item_name)
-            continue
-        fqname = item.fqname
-        if action_auth == "destroy":
-            if not flaskg.user.may.destroy(fqname):
-                # user can read this item, but not destroy
-                all_rejected_names.append(item_name)
-                continue
-        else:
-            if not flaskg.user.may.write(fqname):
-                # user can read this item, but not delete
-                all_rejected_names.append(item_name)
-                continue
-        alias_names = []
-        subitems = list(item.get_subitem_revs())
-        # TODO: add check for delete/destroy auth, add to rejected names,
-        # subitems may have alias names pointing to sibling or parent of user selected items
-
-        if fqname.namespace:
-            namespace_prefix = f"{fqname.namespace}/"  # used to build fullname for aliases and subitems
-        else:
-            namespace_prefix = ""
-
-        subitem_names = [f"{namespace_prefix}{y}" for x in subitems for y in x.meta[NAME]]
-
-        if not [item.name] == item.names:
-            alias_names = [f"{namespace_prefix}{x}" for x in item.names if not x == item.name]
-        all_alias_names += alias_names
-        all_subitem_names += subitem_names
-        all_selected_names.append(item_name)
-    all_subitem_names = set(all_subitem_names)
-    response = {
-        "subitem_names": list(all_subitem_names),
-        "alias_names": all_alias_names,
-        "selected_names": all_selected_names,
-        "rejected_names": all_rejected_names,
-    }
-    return jsonify(response)
+    result = _get_subitems(item_names, action_auth)
+    return jsonify(result)
 
 
 def log_destroy_action(item, subitem_names, comment, revision=None):
-    """Document the destruction of an item or item revision."""
+    """
+    Document the destruction of an item or item revision.
+    """
     destroy_info = [
         ("An item has been destroyed", ""),
         ("  Names", item.meta[NAME]),
@@ -1290,7 +1441,7 @@ def log_destroy_action(item, subitem_names, comment, revision=None):
     elif subitem_names:
         destroy_info[0] = ("An item and all item subitems have been destroyed", "")
     for name, val in destroy_info:
-        logging.info(f"{name}: {val}")
+        logger.info(f"{name}: {val}")
 
 
 @frontend.route("/+destroy/+<rev>/<itemname:item_name>", methods=["GET", "POST"])
@@ -1320,17 +1471,22 @@ def destroy_item(item_name, rev):
     else:
         _rev = rev
         destroy_item = False
+
     try:
         item = Item.create(item_name, rev_id=_rev)
     except AccessDenied:
         abort(403)
+
     fqname = item.fqname
     if not flaskg.user.may.destroy(fqname):
         abort(403)
+
     if isinstance(item, NonExistent):
         abort(404, fqname.fullname)
+
     item_may = get_item_permissions(fqname, item)
     item_is_deleted = flash_if_item_deleted(item_name, rev, item)
+
     subitem_names = []
     alias_names = []
     if rev is None and item_is_deleted:
@@ -1355,13 +1511,16 @@ def destroy_item(item_name, rev):
             if not do_subitems:
                 subitem_names = []
             try:
-                item.destroy(comment=comment, destroy_item=destroy_item, subitem_names=subitem_names)
+                result = item.destroy(comment=comment, destroy_item=destroy_item, subitem_names=subitem_names)
+                for message in result.messages:
+                    flash(message, "info")
             except AccessDenied:
                 abort(403)
             log_destroy_action(item, subitem_names, comment, revision=rev)
             # show user item is deleted by showing "item does not exist, create it?" page
             return redirect(url_for_item(item_name))
-    ret = render_template(
+
+    response = render_template(
         "destroy.html",
         item=item,
         item_name=item_name if item.meta[NAME] else item.meta[NAME_OLD][0],
@@ -1370,13 +1529,31 @@ def destroy_item(item_name, rev):
         fqname=fqname,
         rev_id=rev,
         form=form,
-        data_rendered=Markup(item.content._render_data()),
+        data_rendered=safe_markup(item.content.render_data()),
         item_is_deleted=item_is_deleted,
         may=item_may,
     )
+
     close_file(item.meta.revision.data)
     close_file(item.rev.data)
-    return ret
+
+    return response
+
+
+def _upload_file(item_name: str) -> tuple[Item | None, dict[str, str]]:
+
+    file_storage = request.files.get("file_storage")
+
+    try:
+        item, details = _create_item_from_file_upload(item_name, file_storage)
+    except Exception as err:
+        item = None
+        details = {"message": str(err)}
+    finally:
+        if file_storage is not None:
+            file_storage.close()
+
+    return item, details
 
 
 @frontend.route("/+jfu-server/<itemname:item_name>", methods=["POST"])
@@ -1385,93 +1562,18 @@ def jfu_server(item_name):
     """
     jquery-file-upload server component, returns a json response
     """
-    msg = ""
-    data_file = request.files.get("file_storage")
-    base_file_name = os.path.basename(data_file.filename)
-    file_name = secure_filename(base_file_name)
-    if not file_name == base_file_name:
-        msg = _("File Successfully uploaded and renamed from {bad_name} to {good_name}. ").format(
-            bad_name=base_file_name, good_name=file_name
-        )
-    subitem_name = file_name
-    data = data_file.stream
-    mt = mime_type.MimeType(filename=file_name)
-    contenttype = mt.content_type(charset="utf-8")
-    small_meta = {CONTENTTYPE: contenttype}
-    valid = validate_data(small_meta, data)
-    if not valid:
-        msg = _(
-            "UnicodeDecodeError, upload failed, not a text file, nothing saved: '{file_name}'. "
-            "Try changing the name."
-        ).format(file_name=file_name)
-        ret = make_response(
-            jsonify(
-                {
-                    "name": subitem_name,
-                    "files": [item_name],
-                    "message": msg,
-                    "class": "jfu-failed",
-                    "contenttype": contenttype_to_class(contenttype),
-                }
-            ),
-            200,
-        )
-        return ret
-
-    if item_name:
-        subitem_prefix = item_name + "/"
+    item, details = _upload_file(item_name)
+    if item is None:
+        details.update(css_class="jfu-failed")
     else:
-        subitem_prefix = ""
-    item_name = subitem_prefix + subitem_name
-    jfu_server_lock.acquire()
-    try:
-        item = Item.create(item_name)
-        if not isinstance(item, NonExistent):
-            msg += _("File Successfully uploaded, existing file overwritten: '{file_name}'.").format(
-                file_name=file_name
-            )
-        revid, size = item.modify({"itemtype": ITEMTYPE_DEFAULT}, data, contenttype_guessed=contenttype)
-        jfu_server_lock.release()
-    except AccessDenied:
-        # return 200 status with error message
-        jfu_server_lock.release()
-        msg = _("Permission denied, upload failed: '{file_name}'.").format(file_name=file_name)
-        ret = make_response(
-            jsonify(
-                {
-                    "name": subitem_name,
-                    "files": [item_name],
-                    "message": msg,
-                    "class": "jfu-failed",
-                    "contenttype": contenttype_to_class(contenttype),
-                }
-            ),
-            200,
-        )
-        return ret
-
-    data_file.close()
-    item_modified.send(app, fqname=item.fqname, action=ACTION_SAVE, new_meta=item.meta)
-    if not msg:
-        msg = _("File Successfully uploaded: '{item_name}'.").format(item_name=item_name)
-    ret = make_response(
-        jsonify(
-            name=subitem_name,
-            files=[item_name],
-            message=msg,
-            size=size,
-            url=url_for(".show_item", item_name=item_name),
-            contenttype=contenttype_to_class(contenttype),
-        ),
-        200,
-    )
-    return ret
+        details.update(url=url_for(".show_item", item_name=item.fqname))
+    return make_response(jsonify(**details), 200)
 
 
 def contenttype_selects_gen():
     for g in content_registry.group_names:
         description = ", ".join([e.display_name for e in content_registry.groups[g]])
-        yield g, None, description
+        yield g, L_(g), description
     yield "Unknown Items", None, "Items of contenttype unknown to MoinMoin"
 
 
@@ -1480,16 +1582,114 @@ ContenttypeGroup = MultiSelect.of(Enum.out_of(contenttype_selects_gen())).using(
 
 class IndexForm(Form):
     contenttype = ContenttypeGroup
+    show_create_item = Boolean.with_properties(widget=WIDGET_HIDDEN).using(default=False)
+    show_namespace_list = Boolean.with_properties(widget=WIDGET_HIDDEN).using(default=False)
+    show_content_filter = Boolean.with_properties(widget=WIDGET_HIDDEN).using(default=False)
     submit_label = L_("Apply Filter")
 
 
-@frontend.route("/+index/", defaults=dict(item_name=""), methods=["GET", "POST"])
-@frontend.route("/+index/<itemname:item_name>", methods=["GET", "POST"])
-def index(item_name):
+@frontend.route("/+index", defaults=dict(item_name=""), methods=["GET", "POST"])
+@frontend.route("/+index/<path:item_name>", methods=["GET", "POST"])
+def index(item_name: str):
     """
     Generate data for various index reports: global, sub-item, starts with character,
     or namespace. Identify missing items causing orphan sub-items.
     """
+
+    form = IndexForm.from_flat(list(request.args.items(multi=True)) + list(request.form.items(multi=True)))
+
+    action = request.args.get("action")
+
+    selected_names = []
+    alias_names = []
+    rejected_names = []
+    subitem_names = []
+
+    def _safe_referrer_target() -> str:
+        # Referer is user-controlled; only honour it when it points
+        # back into this wiki. Fall back to the current index view.
+        ref = request.referrer
+        if not ref:
+            return url_for(".index", item_name=item_name)
+        target = urllib.parse.urlparse(ref)._replace(query="").geturl()
+        if isinstance(target, bytes):
+            try:
+                target = target.decode("utf-8")
+            except UnicodeDecodeError:
+                return url_for(".index", item_name=item_name)
+        if not target.startswith(request.host_url) or "/+" in target:
+            return url_for(".index", item_name=item_name)
+        return target
+
+    if request.method == "POST":
+
+        if action == "cancel" or action == "close":
+            return redirect(_safe_referrer_target())
+
+        elif action == "download-file":
+            item_names = request.form.getlist("itemname")
+            if len(item_names) == 1:
+                fqname = split_fqname(item_names[0])
+                item = Item.create(item_names[0], rev_id=CURRENT)
+                if item is not None and item.itemtype != ITEMTYPE_NONEXISTENT:
+                    return item.content.do_get(force_attachment=True)
+                else:
+                    flash("Item not found.", "info")
+            else:
+                flash("Only a single file can be downloaded", "info")
+
+            return redirect(_safe_referrer_target())
+
+        elif action == "upload-file":
+            uploaded_item, details = _upload_file(item_name)
+            flash(details.get("message", "Upload finished"), "info")
+            return redirect(_safe_referrer_target())
+
+        elif action == "delete" or action == "destroy":
+            item_names = request.form.getlist("itemname")
+            result = _get_subitems(item_names, action)
+            selected_names = result["selected_names"]
+            alias_names = result["alias_names"]
+            rejected_names = result["rejected_names"]
+            subitem_names = result["subitem_names"]
+
+        elif action == "submit-deletion":
+            try:
+                item_names = literal_eval(request.form.get("selected-names") or "")
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                abort(400, "Invalid selected-names")
+            if not isinstance(item_names, list) or not all(isinstance(name, str) for name in item_names):
+                abort(400, "Invalid selected-names")
+            comment = request.form.get("comment")
+            do_subitems = request.form.get("do_subitems", type=bool)
+            do_destroy = request.form.get("delete-action") == "destroy"
+            result = _delete_items(item_names, comment, do_subitems, do_destroy)
+            for message in result.messages:
+                flash(message, "info")
+            return redirect(_safe_referrer_target())
+
+        elif action == "create-new-item":
+            new_name = request.values.get("new_name")
+            if not new_name:
+                abort(404, new_name)
+            if item_name:
+                new_name = f"{item_name}/{new_name}"
+            return redirect(url_for_item(new_name))
+
+        elif action == "toggle-create-item":
+            form["show_create_item"] = not form["show_create_item"]
+            form["show_namespace_list"] = False
+            form["show_content_filter"] = False
+
+        elif action == "toggle-namespace-display":
+            form["show_create_item"] = False
+            form["show_namespace_list"] = not form["show_namespace_list"]
+            form["show_content_filter"] = False
+
+        elif action == "toggle-content-filter":
+            form["show_create_item"] = False
+            form["show_namespace_list"] = False
+            form["show_content_filter"] = not form["show_content_filter"]
 
     def name_initial(files, uppercase=False, lowercase=False):
         """
@@ -1510,15 +1710,16 @@ def index(item_name):
         item = Item.create(item_name)  # when item_name='', it gives toplevel index
     except AccessDenied:
         abort(403)
+    except FieldNotUniqueError:
+        abort(404, item_name)
+
     item_may = get_item_permissions(item_name, item)
 
-    # request.args is a MultiDict instance, which degenerates into a normal
-    # single-valued dict on most occasions (making the first value the *only*
-    # value for a specific key) unless explicitly told to expose multiple
-    # values, e.g. calling items with multi=True. See Werkzeug documentation for
-    # more.
+    # request.args is a MultiDict instance, which degenerates into a normal single-valued dict on most
+    # occasions (making the first value the *only* value for a specific key) unless explicitly told to
+    # expose multiple values, e.g. calling items with multi=True.
+    # See the Werkzeug documentation for more.
 
-    form = IndexForm.from_flat(request.args.items(multi=True))
     selected_groups = form["contenttype"].value
     startswith = request.values.get("startswith")
     dirs, files = item.get_index(startswith, selected_groups, short=True)
@@ -1574,6 +1775,10 @@ def index(item_name):
         item_names=item_names,
         item_name=item_name,
         fqname=fqname,
+        selected_names=selected_names,
+        alias_names=alias_names,
+        rejected_names=rejected_names,
+        subitem_names=subitem_names,
         files=files,
         dirs=dirs,
         dirs_fullname=dirs_fullname,
@@ -1581,13 +1786,14 @@ def index(item_name):
         initials=initials,
         startswith=startswith,
         form=form,
+        action=action,
         item=item,
         title=title,
         NAMESPACE_USERPROFILES=NAMESPACE_USERPROFILES,
         editors=editor_info_for_reports(),
         selected_groups=selected_groups,
         str=str,
-        app=app,
+        app=current_app,
         may=item_may,
     )
 
@@ -1605,9 +1811,10 @@ def mychanges():
         results_per_page = flaskg.user.results_per_page
     else:
         flash(_("You must be logged in to see your changes."), "error")
-        results_per_page = app.cfg.results_per_page
-    page_num = request.values.get("page_num", 1)
-    page_num = max(int(page_num), 1)
+        results_per_page = current_app.cfg.results_per_page
+    # page_num is user-supplied; a non-numeric value falls back to the
+    # default via the typed getter instead of raising ValueError
+    page_num = max(request.values.get("page_num", 1, type=int), 1)
 
     query = Term(USERID, flaskg.user.itemid)
     if results_per_page:
@@ -1741,6 +1948,19 @@ def _backrefs(item_name):
     return {fqname for meta in metas for fqname in meta[FQNAMES]}
 
 
+def _bookmark_start(value) -> datetime | None:
+    """Return the naive UTC datetime for a bookmark timestamp, or None.
+
+    Bookmark values come from the request or the user profile and may be
+    absurdly large; datetime cannot represent those, so treat them as no
+    bookmark rather than crashing with OverflowError.
+    """
+    try:
+        return utcfromtimestamp(value)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 @frontend.route("/+history/<itemname:item_name>")
 def history(item_name):
     fqname = split_fqname(item_name)
@@ -1753,16 +1973,24 @@ def history(item_name):
 
     item_is_deleted = flash_if_item_deleted(item_name, CURRENT, item)
     item_may = get_item_permissions(item_name, item)
-    page_num = request.values.get("page_num", 1)
-    page_num = max(int(page_num), 1)
-    bookmark_time = int(request.values.get("bookmark", 0))
+    page_num = max(request.values.get("page_num", 1, type=int), 1)
+    bookmark_time = request.values.get("bookmark", 0, type=int)
     if flaskg.user.valid:
         results_per_page = flaskg.user.results_per_page
     else:
-        results_per_page = app.cfg.results_per_page
-    terms = [Term(term, value) for term, value in fqname.query.items()]
+        results_per_page = current_app.cfg.results_per_page
+    # Query by itemid, not by the item's current name: a name-based query only
+    # matches revisions indexed under that name, but renaming an item does not
+    # retroactively update older revisions' indexed NAME. itemid is stable
+    # across renames, so this finds the full history either way.
+    terms = [Term(ITEMID, item.meta[ITEMID])]
     if bookmark_time:
-        terms.append(DateRange(MTIME, start=utcfromtimestamp(bookmark_time), end=None))
+        bookmark_start = _bookmark_start(bookmark_time)
+        if bookmark_start is None:
+            # out-of-range bookmark: drop it from the query and the display alike
+            bookmark_time = 0
+        else:
+            terms.append(DateRange(MTIME, start=bookmark_start, end=None))
     query = And(terms)
 
     if results_per_page:
@@ -1846,10 +2074,9 @@ def global_history(namespace):
     if flaskg.user.valid:
         results_per_page = flaskg.user.results_per_page
     else:
-        results_per_page = app.cfg.results_per_page
+        results_per_page = current_app.cfg.results_per_page
 
-    page_num = request.values.get("page_num", 1)
-    page_num = max(int(page_num), 1)
+    page_num = max(request.values.get("page_num", 1, type=int), 1)
     fqname = CompositeName(NAMESPACE_ALL, NAME_EXACT, "")
     if namespace != NAMESPACE_ALL:
         terms = [Term(NAMESPACE, namespace)]
@@ -1858,7 +2085,12 @@ def global_history(namespace):
         terms = [Not(Term(NAMESPACE, NAMESPACE_USERPROFILES))]
     bookmark_time = flaskg.user.bookmark
     if bookmark_time is not None:
-        terms.append(DateRange(MTIME, start=utcfromtimestamp(bookmark_time), end=None))
+        bookmark_start = _bookmark_start(bookmark_time)
+        if bookmark_start is None:
+            # out-of-range stored bookmark: drop it from the query and the display alike
+            bookmark_time = None
+        else:
+            terms.append(DateRange(MTIME, start=bookmark_start, end=None))
     query = And(terms)
 
     if results_per_page:
@@ -1986,15 +2218,15 @@ def orphaned_items():
 @frontend.route("/+quicklink/<itemname:item_name>")
 def quicklink_item(item_name):
     """Add/Remove the current wiki page to/from the user quicklinks"""
-    u = flaskg.user
+    user = flaskg.user
     msg = None
-    if not u.valid:
+    if not user.valid:
         msg = _("You must login to use this action: {action}.").format(action="quicklink/quickunlink"), "error"
     elif not flaskg.user.is_quicklinked_to([item_name]):
-        if not u.quicklink(item_name):
+        if not user.quicklink(item_name):
             msg = _("A quicklink to this page could not be added for you."), "error"
     else:
-        if not u.quickunlink(item_name):
+        if not user.quickunlink(item_name):
             msg = _("Your quicklink to this page could not be removed."), "error"
     if msg:
         flash(*msg)
@@ -2004,7 +2236,7 @@ def quicklink_item(item_name):
 @frontend.route("/+subscribe/<itemname:item_name>")
 def subscribe_item(item_name):
     """Add/Remove the current wiki item to/from the user's subscriptions"""
-    u = flaskg.user
+    user = flaskg.user
     msg = None
     try:
         item = Item.create(item_name)
@@ -2012,13 +2244,13 @@ def subscribe_item(item_name):
         abort(403)
     if isinstance(item, NonExistent):
         abort(404, item_name)
-    if not u.valid:
+    if not user.valid:
         msg = _("You must login to use this action: {action}.").format(action="subscribe/unsubscribe"), "error"
-    elif not u.may.read(item_name):
+    elif not user.may.read(item_name):
         msg = _("You are not allowed to subscribe to an item you may not read."), "error"
-    elif u.is_subscribed_to(item):
+    elif user.is_subscribed_to(item):
         # Try to unsubscribe
-        if not u.unsubscribe(ITEMID, item.meta[ITEMID]):
+        if not user.unsubscribe(ITEMID, item.meta[ITEMID]):
             msg = (
                 _("Can't remove the subscription! You are subscribed to this page, but not by itemid.")
                 + " "
@@ -2027,7 +2259,7 @@ def subscribe_item(item_name):
             )
     else:
         # Try to subscribe
-        if not u.subscribe(ITEMID, item.meta[ITEMID]):
+        if not user.subscribe(ITEMID, item.meta[ITEMID]):
             msg = _("You could not get subscribed to this item."), "error"
     if msg:
         flash(*msg)
@@ -2058,10 +2290,14 @@ class RegistrationForm(Form):
     name = "register"
 
     username = RequiredText.using(label=L_("Username")).with_properties(
-        placeholder=L_("The login username you want to use"), autofocus=True
+        autocomplete="username", autofocus=True, placeholder=L_("The login username you want to use")
     )
-    password1 = RequiredPassword.with_properties(placeholder=L_("The login password you want to use"))
-    password2 = RequiredPassword.with_properties(placeholder=L_("Repeat the same password"))
+    password1 = RequiredPassword.with_properties(
+        autocomplete="new-password", placeholder=L_("The login password you want to use")
+    )
+    password2 = RequiredPassword.with_properties(
+        autocomplete="new-password", placeholder=L_("Repeat the same password")
+    )
     email = YourEmail
     submit_label = L_("Register")
 
@@ -2075,7 +2311,7 @@ def _using_moin_auth():
     """
     from moin.auth import MoinAuth
 
-    for auth in app.cfg.auth:
+    for auth in current_app.cfg.auth:
         if isinstance(auth, MoinAuth):
             return True
     return False
@@ -2083,7 +2319,7 @@ def _using_moin_auth():
 
 @frontend.route("/+register", methods=["GET", "POST"])
 def register():
-    if app.cfg.registration_only_by_superuser and not getattr(flaskg.user.may, SUPERUSER)():
+    if current_app.cfg.registration_only_by_superuser and not getattr(flaskg.user.may, SUPERUSER)():
         # deny registration to bots
         abort(404)
 
@@ -2104,16 +2340,16 @@ def register():
                 "password": form["password1"].value,
                 "email": form["email"].value,
             }
-            if app.cfg.user_email_verification:
+            if current_app.cfg.user_email_verification:
                 user_kwargs["is_disabled"] = True
                 user_kwargs["verify_email"] = True
-            msg = user.create_user(**user_kwargs)
+            msg = create_user(**user_kwargs)
             if msg:
                 flash(msg, "error")
             else:
-                if app.cfg.user_email_verification:
-                    u = user.User(auth_username=user_kwargs["username"])
-                    is_ok, msg = u.mail_email_verification()
+                if current_app.cfg.user_email_verification:
+                    user = User(auth_username=user_kwargs["username"])
+                    is_ok, msg = user.mail_email_verification()
                     if is_ok:
                         flash(_("Account verification required, please see the email we sent to your address."), "info")
                     else:
@@ -2133,29 +2369,37 @@ def register():
 
 @frontend.route("/+verifyemail", methods=["GET"])
 def verifyemail():
-    u = token = None
+    user = token = None
     if "username" in request.values and "token" in request.values:
-        u = user.User(auth_username=request.values["username"])
+        user = User(auth_username=request.values["username"])
         token = request.values["token"]
     success = False
-    if u and token and u.validate_recovery_token(token):
-        unvalidated_email = u.profile[EMAIL_UNVALIDATED]
-        if app.cfg.user_email_unique and user.search_users(**{EMAIL: unvalidated_email}):
+    if user and token and user.validate_recovery_token(token):
+        try:
+            unvalidated_email = user.profile[EMAIL_UNVALIDATED]
+        except KeyError:
+            unvalidated_email = None
+        if not unvalidated_email:
+            msg = _("Your username and/or token is invalid!")
+        elif current_app.cfg.user_email_unique and search_users(**{EMAIL: unvalidated_email}):
             msg = _("This email is already in use.")
         else:
-            if u.disabled:
-                u.profile[DISABLED] = False
+            if user.disabled:
+                user.profile[DISABLED] = False
                 msg = _("Your account has been activated, you can log in now.")
             else:
                 msg = _("Your new email address has been confirmed.")
-            u.profile[EMAIL] = unvalidated_email
-            del u.profile[EMAIL_UNVALIDATED]
-            del u.profile[RECOVERPASS_KEY]
+            user.profile[EMAIL] = unvalidated_email
+            del user.profile[EMAIL_UNVALIDATED]
+            try:
+                del user.profile[RECOVERPASS_KEY]
+            except KeyError:
+                pass
             success = True
     else:
         msg = _("Your username and/or token is invalid!")
     if success:
-        u.save()
+        user.save()
         flash(msg, "info")
     else:
         flash(msg, "error")
@@ -2200,16 +2444,16 @@ def lostpass():
     elif request.method == "POST":
         form = PasswordLostForm.from_flat(request.form)
         if form.validate():
-            u = None
+            user = None
             username = form["username"].value
             if username:
-                u = user.User(auth_username=username)
+                user = User(auth_username=username)
             email = form["email"].value
             if form["email"].valid and email:
-                users = user.search_users(email=email)
-                u = users and user.User(users[0].meta[ITEMID])
-            if u and u.valid:
-                is_ok, msg = u.mail_password_recovery()
+                users = search_users(email=email)
+                user = users and User(users[0].meta[ITEMID])
+            if user and user.valid:
+                is_ok, msg = user.mail_password_recovery()
                 if not is_ok:
                     flash(msg, "error")
             flash(_("If this account exists, you will be notified."), "info")
@@ -2229,7 +2473,7 @@ class ValidPasswordRecovery(Validator):
 
         password = element["password1"].value
         try:
-            app.cfg.cache.pwd_context.hash(password)
+            current_app.cfg.cache.pwd_hasher.hash(password)
         except (ValueError, TypeError):
             return self.note_error(element, state, "password_problem_msg")
 
@@ -2246,10 +2490,10 @@ class PasswordRecoveryForm(Form):
         placeholder=L_("The recovery token that has been sent to you")
     )
     password1 = RequiredPassword.using(label=L_("New password")).with_properties(
-        placeholder=L_("The login password you want to use")
+        autocomplete="new-password", placeholder=L_("The login password you want to use")
     )
     password2 = RequiredPassword.using(label=L_("New password (repeat)")).with_properties(
-        placeholder=L_("Repeat the same password")
+        autocomplete="new-password", placeholder=L_("Repeat the same password")
     )
     submit_label = L_("Change password")
 
@@ -2269,8 +2513,8 @@ def recoverpass():
     elif request.method == "POST":
         form = PasswordRecoveryForm.from_flat(request.form)
         if form.validate():
-            u = user.User(auth_username=form["username"].value)
-            if u and u.valid and u.apply_recovery_token(form["token"].value, form["password1"].value):
+            user = User(auth_username=form["username"].value)
+            if user and user.valid and user.apply_recovery_token(form["token"].value, form["password1"].value):
                 flash(_("Your password has been changed, you can log in now."), "info")
             else:
                 flash(_("Your token is invalid!"), "error")
@@ -2308,8 +2552,11 @@ class LoginForm(Form):
 
     name = "login"
 
-    username = RequiredText.using(label=L_("Username"), optional=False).with_properties(autofocus=True)
-    password = RequiredPassword
+    username = RequiredText.using(label=L_("Username"), optional=False).with_properties(
+        autocomplete="username", autofocus=True
+    )
+    password = RequiredPassword.with_properties(autocomplete="current-password")
+    persistent = Checkbox.using(label=_("Remember me"), default=False)
     nexturl = Hidden.using(default="")
     # This field results in a login_submit field in the POST form, which is in
     # turn looked for by setup_user() in app.py as marker for login requests.
@@ -2328,7 +2575,7 @@ def login():
         if not next_url.startswith(request.host_url) or "/+" in next_url:
             next_url = url_for(".show_root")
         form["nexturl"].set(next_url)
-        for authmethod in app.cfg.auth:
+        for authmethod in current_app.cfg.auth:
             hint = authmethod.login_hint()
             if hint:
                 flash(hint, "info")
@@ -2336,13 +2583,21 @@ def login():
         form = LoginForm.from_flat(request.form)
         if form.validate():
             flash(_("You are logged in."), "info")
-            nexturl = form["nexturl"]
-            return redirect(str(nexturl))
+            nexturl = str(form["nexturl"])
+            # nexturl is a hidden form field fed from arbitrary POST data.
+            # Only honour it when it points back into this wiki; a crafted
+            # value would otherwise open-redirect a freshly-authenticated
+            # user off-site after login.
+            if not nexturl.startswith(request.host_url) or "/+" in nexturl:
+                nexturl = url_for(".show_root")
+            return redirect(nexturl)
         # this is executed when login fails due to bad ID or pw - app.py > def setup_user does successful logins
         for msg in flaskg._login_messages:
             # flash the error messages for failed login
             flash(msg, "error")
-    return render_template("login.html", title_name=title_name, login_inputs=app.cfg.auth_login_inputs, form=form)
+    return render_template(
+        "login.html", title_name=title_name, login_inputs=current_app.cfg.auth_login_inputs, form=form
+    )
 
 
 @frontend.route("/+logout")
@@ -2368,20 +2623,20 @@ class ValidChangePass(Validator):
         if not (element["password_current"].valid and element["password1"].valid and element["password2"].valid):
             return False
 
-        if not user.User(name=flaskg.user.name, password=element["password_current"].value).valid:
+        if not User(name=flaskg.user.name, password=element["password_current"].value).valid:
             return self.note_error(element, state, "current_password_wrong_msg")
 
         if element["password1"].value != element["password2"].value:
             return self.note_error(element, state, "passwords_mismatch_msg")
 
         password = element["password1"].value
-        pw_checker = app.cfg.password_checker
+        pw_checker = current_app.cfg.password_checker
         if pw_checker:
             pw_error = pw_checker(flaskg.user.name[0], password)
             if pw_error:
                 return self.note_error(element, state, message=password_not_accepted_msg + pw_error)
         try:
-            app.cfg.cache.pwd_context.hash(password)
+            current_app.cfg.cache.pwd_hasher.hash(password)
         except (ValueError, TypeError):
             return self.note_error(element, state, "password_problem_msg")
         return True
@@ -2392,13 +2647,13 @@ class UserSettingsPasswordForm(Form):
     validators = [ValidChangePass()]
 
     password_current = RequiredPassword.using(label=L_("Current Password")).with_properties(
-        placeholder=L_("Your current login password")
+        autocomplete="current-password", placeholder=L_("Your current login password")
     )
     password1 = RequiredPassword.using(label=L_("New password")).with_properties(
-        placeholder=L_("The login password you want to use")
+        autocomplete="new-password", placeholder=L_("The login password you want to use")
     )
     password2 = RequiredPassword.using(label=L_("New password (repeat)")).with_properties(
-        placeholder=L_("Repeat the same password")
+        autocomplete="new-password", placeholder=L_("Repeat the same password")
     )
     submit_label = L_("Change password")
 
@@ -2425,6 +2680,8 @@ class UserSettingsOptionsForm(Form):
     iso_8601 = Checkbox.using(label=L_("Always use ISO 8601 date-time format"))
     mailto_author = Checkbox.using(label=L_("Publish my email (not my wiki homepage) in author info"))
     edit_on_doubleclick = Checkbox.using(label=L_("Open editor on double click"))
+    use_html_editor = Checkbox.using(label=L_("Use HTML editor"))
+    use_markdown_editor = Checkbox.using(label=L_("Use Markdown editor"))
     scroll_page_after_edit = Checkbox.using(label=L_("Scroll page after edit"))
     show_comments = Checkbox.using(label=L_("Show comment sections"))
     disabled = Checkbox.using(label=L_("Disable this account forever"))
@@ -2467,6 +2724,29 @@ class ValidSubscriptions(Validator):
         return True
 
 
+class FileNameValidator(Validator):
+    """
+    Validator ensuring a form control contains a valid file base name
+    """
+
+    element_name: str = ""
+
+    def validate(self, element, state):
+        if not self.element_name or self.element_name not in element:
+            raise RuntimeError("form element_name not configured or not found.")
+        if not element[self.element_name].valid:
+            return False
+        filename = element[self.element_name].value
+        base_file_name = os.path.basename(filename)
+        if (
+            filename != base_file_name
+            or len(base_file_name) > 255
+            or any(char in '<>:"/\\|?*' for char in base_file_name)
+        ):
+            return self.note_error(element, state, message="CSS file name is invalid.")
+        return True
+
+
 class UserSettingsSubscriptionsForm(Form):
     form_name = "usersettings_subscriptions"
     subscriptions = Subscriptions
@@ -2496,14 +2776,14 @@ def usersettings():
             if set(form["name"].value) != set(flaskg.user.name):
                 new_names = set(form["name"].value) - set(flaskg.user.name)
                 for name in new_names:
-                    if user.search_users(**{NAME_EXACT: name}):
+                    if search_users(**{NAME_EXACT: name}):
                         # duplicate name
                         errors.append(invalid_id_in_use_msg + name)
-                if not user.normalizeName(name) == name:
+                if not normalize_username(name) == name:
                     errors.append(invalid_character_message + name)
             display_name = form[DISPLAY_NAME].value
             if display_name:
-                if not user.normalizeName(display_name) == display_name:
+                if not normalize_username(display_name) == display_name:
                     errors.append(invalid_character_msg + display_name)
             if errors:
                 return self.note_error(element, state, message=", ".join(errors))
@@ -2512,14 +2792,16 @@ def usersettings():
     # these forms can't be global because we need app object, which is only available within a request:
     class UserSettingsPersonalForm(Form):
         form_name = "usersettings_personal"
-        name = Names.using(label=L_("Usernames")).with_properties(placeholder=L_("The login usernames you want to use"))
+        name = Names.using(label=L_("Usernames")).with_properties(
+            autocomplete="username", placeholder=L_("The login usernames you want to use")
+        )
         display_name = OptionalText.using(label=L_("Display-Name")).with_properties(
             placeholder=L_("Your display name (optional, rarely used)")
         )
         # _timezones_keys = sorted(Locale('en').time_zones.keys())
         _timezones_keys = [str(tz) for tz in pytz.common_timezones]
         timezone = Select.using(label=L_("Timezone")).out_of((e, e) for e in _timezones_keys)
-        _supported_locales = app.extensions["babel"].instance.list_translations()
+        _supported_locales = current_app.extensions["babel"].instance.list_translations()
         locale = Select.using(label=L_("Locale")).out_of(
             [("auto", "---")] + [(str(locale), locale.display_name) for locale in _supported_locales], sort_by=1
         )
@@ -2532,9 +2814,11 @@ def usersettings():
         available_themes = [(str(t.identifier), t.name) for t in get_themes_list()]
         available_themes.insert(0, ("", _("(System Default)")))
         theme_name = RadioChoice.using(label=L_("Theme name"), optional=True).with_properties(choices=available_themes)
-        css_url = URL.using(label=L_("User CSS URL"), optional=True).with_properties(
-            placeholder=L_("Give the URL of your custom CSS (optional)")
+
+        css_file = OptionalText.using(label=L_("User CSS file"), optional=True).with_properties(
+            placeholder=L_("Give the PATHNAME of your individual CSS file (optional)")
         )
+
         edit_rows = Natural.using(label=L_("Number rows in edit textarea")).with_properties(
             placeholder=L_("Editor textarea height (0=auto)")
         )
@@ -2542,6 +2826,7 @@ def usersettings():
             placeholder=L_("Number of results per page (0=no paging)")
         )
         submit_label = L_("Save")
+        validators = [FileNameValidator(element_name="css_file")]
 
     form_classes = dict(
         personal=UserSettingsPersonalForm,
@@ -2585,8 +2870,8 @@ def usersettings():
                     if part == "notification":
                         if (
                             form["email"].value != flaskg.user.email
-                            and user.search_users(**{EMAIL: form["email"].value})
-                            and app.cfg.user_email_unique
+                            and search_users(**{EMAIL: form["email"].value})
+                            and current_app.cfg.user_email_unique
                         ):
                             # duplicate email
                             response["flash"].append((_("This email is already in use"), "error"))
@@ -2600,7 +2885,7 @@ def usersettings():
                             flaskg.user.profile[k] = v
                         if (
                             part == "notification"
-                            and app.cfg.user_email_verification
+                            and current_app.cfg.user_email_verification
                             and form["email"].value != user_old_email
                         ):
                             flaskg.user.profile[EMAIL] = user_old_email
@@ -2645,22 +2930,19 @@ def usersettings():
                 # if no flash message was added until here, we add a generic success message
                 msg = _("Your changes have been saved.")
                 response["flash"].append((msg, "info"))
-                repeat_flash_msg(msg, "info")
-
-            if response["redirect"] is not None or not is_xhr:
-                # if we redirect or it is no XHR request, we just flash() the messages normally
-                for f in response["flash"]:
-                    flash(*f)
 
             if is_xhr:
                 # if it is a XHR request, render the part from the usersettings_ajax.html template
                 # and send the response encoded as an JSON object
                 response["form"] = render_template("usersettings_ajax.html", part=part, form=form)
                 return jsonify(**response)
-            else:
-                # if it is not a XHR request but there is an redirect pending, we use a normal HTTP redirect
-                if response["redirect"] is not None:
-                    return redirect(response["redirect"])
+
+            # if it is not a XHR request but there is an redirect pending, we use a normal HTTP redirect
+            if response["redirect"] is not None:
+                # if we redirect, we just flash() the messages normally
+                for f in response["flash"]:
+                    flash(*f)
+                return redirect(response["redirect"])
 
             # if the view did not return until here, we add the current form to the forms dict
             # and continue with rendering the normal template
@@ -2747,10 +3029,9 @@ def diff(item_name):
     Item History or from a Diff display then the two revision IDs selected by the user
     will be processed.
 
-    If the call is made from Item History, then there may be a difference in the
-    display based upon whether the call is made based upon Item Name or
-    Item ID. Calls based on Item IDs will include revisions prior to an item
-    rename and revisions created by Item delete.
+    The revision list used for this diff is looked up by itemid, so it
+    includes history from before an item rename regardless of whether
+    item_name in the URL is a name or an "@itemid/..." reference.
     """
     fqname = split_fqname(item_name)
     try:
@@ -2760,11 +3041,12 @@ def diff(item_name):
     if isinstance(item, NonExistent):
         abort(404, item_name)
 
-    offset = request.values.get("offset", 0)
-    offset = max(int(offset), 0)
-    bookmark_time = int(request.values.get("bookmark", 0))
-    terms = [Term(term, value) for term, value in fqname.query.items()]
-    query = And(terms)
+    bookmark_time = request.values.get("bookmark", 0, type=int)
+    # Query by itemid, not by the item's current name: a name-based query only
+    # matches revisions indexed under that name, but renaming an item does not
+    # retroactively update older revisions' indexed NAME. itemid is stable
+    # across renames, so this finds the full history either way.
+    query = Term(ITEMID, item.meta[ITEMID])
     metas = flaskg.storage.search_meta(query, idx_name=ALL_REVS, sortedby=[MTIME, REV_NUMBER], reverse=True, limit=None)
     close_file(item.rev.data)
     item = flaskg.storage.get_item(**fqname.query)
@@ -2818,7 +3100,7 @@ def _common_type(ct1, ct2):
 def _crash(item, oldrev, newrev):
     """This is called from several places, need to handle passed message"""
     error_id = uuid.uuid4()
-    logging.exception(f"An exception happened in _render_data (error_id = {error_id} ):")
+    logger.exception(f"An exception happened in render_data (error_id = {error_id} ):")
     return render_template(
         "crash_view.html",
         server_time=time.strftime("%Y-%m-%d %H:%M:%S %Z"),
@@ -2847,43 +3129,65 @@ def _diff(item, revid1, revid2, fqname, rev_ids):
         revid1, revid2 = revid2, revid1
     common_ct = _common_type(oldrev.meta[CONTENTTYPE], newrev.meta[CONTENTTYPE])
 
-    try:
-        item = Item.create(fqname.fullname, contenttype=common_ct, rev_id=newrev.revid)
-    except AccessDenied:
-        abort(403)
+    if common_ct:
+        try:
+            item = Item.create(fqname.fullname, contenttype=common_ct, rev_id=newrev.revid)
+        except AccessDenied:
+            abort(403)
 
-    # if there are many revisions, create rev_links dict with links to older and newer revisions on diff display
-    rev_links = {}
-    if len(rev_ids) > 2:
-        rev1_idx = rev_ids.index(revid1)
-        rev2_idx = rev_ids.index(revid2)
-        if rev1_idx > 0:
-            rev_links["r1_oldest"] = rev_ids[0]
-            rev_links["r1_older"] = rev_ids[rev1_idx - 1]
-        if rev2_idx > rev1_idx + 1:
-            rev_links["r1_newer"] = rev_ids[rev1_idx + 1]
-        end = len(rev_ids) - 1
-        if rev2_idx < end:
-            rev_links["r2_newer"] = rev_ids[rev2_idx + 1]
-            rev_links["r2_newest"] = rev_ids[-1]
-        if rev2_idx > rev1_idx + 1:
-            rev_links["r2_older"] = rev_ids[rev2_idx - 1]
-    if rev_links:
-        rev_links["revid1"] = revid1
-        rev_links["revid2"] = revid2
+        # if there are many revisions, create rev_links dict with links to older and newer revisions on diff display
+        rev_links = {}
+        if len(rev_ids) > 2:
+            rev1_idx = rev_ids.index(revid1)
+            rev2_idx = rev_ids.index(revid2)
+            if rev1_idx > 0:
+                rev_links["r1_oldest"] = rev_ids[0]
+                rev_links["r1_older"] = rev_ids[rev1_idx - 1]
+            if rev2_idx > rev1_idx + 1:
+                rev_links["r1_newer"] = rev_ids[rev1_idx + 1]
+            end = len(rev_ids) - 1
+            if rev2_idx < end:
+                rev_links["r2_newer"] = rev_ids[rev2_idx + 1]
+                rev_links["r2_newest"] = rev_ids[-1]
+            if rev2_idx > rev1_idx + 1:
+                rev_links["r2_older"] = rev_ids[rev2_idx - 1]
+        if rev_links:
+            rev_links["revid1"] = revid1
+            rev_links["revid2"] = revid2
 
-    try:
-        diff_html = Markup(item.content._render_data_diff(oldrev, newrev, rev_links=rev_links, fqname=fqname))
-    except Exception:
-        return _crash(item, oldrev, newrev)
+        try:
+            diff_html = safe_markup(item.content.render_data_diff(oldrev, newrev, rev_links=rev_links, fqname=fqname))
+        except Exception:
+            return _crash(item, oldrev, newrev)
+    else:
+        # no common content type (e.g. text/x-moin-wiki vs image/png)
+        # we can't render a diff, so we just show a message.
+        # we use the new revision's item to render the page structure around the message.
+        try:
+            item = Item.create(fqname.fullname, rev_id=newrev.revid)
+        except AccessDenied:
+            abort(403)
+        diff_html = (
+            Markup('<div class="caution">')
+            + _("Cannot generate a comparison view because revisions have different content types.")
+            + Markup("<br>")
+            + _("Old content type: {old_ct}").format(old_ct=oldrev.meta[CONTENTTYPE])
+            + Markup("<br>")
+            + _("New content type: {new_ct}").format(new_ct=newrev.meta[CONTENTTYPE])
+            + Markup("</div>")
+        )
 
     item_may = get_item_permissions(item.fqname, item)
     return render_template("diff.html", item_name=item.name, fqname=item.fqname, diff_html=diff_html, may=item_may)
 
 
 def _diff_raw(item, revid1, revid2):
-    oldrev = item[revid1]
-    newrev = item[revid2]
+    try:
+        oldrev = item[revid1]
+        newrev = item[revid2]
+    except KeyError:
+        # revid is user-supplied; a missing revision returns 404
+        abort(404)
     if oldrev.meta[MTIME] > newrev.meta[MTIME]:
         oldrev, newrev = newrev, oldrev
         revid1, revid2 = revid2, revid1
@@ -2893,7 +3197,7 @@ def _diff_raw(item, revid1, revid2):
         item = Item.create(item.name, contenttype=commonmt, rev_id=newrev.revid)
     except AccessDenied:
         abort(403)
-    return item.content._render_data_diff_raw(oldrev, newrev)
+    return item.content.render_data_diff_raw(oldrev, newrev)
 
 
 @frontend.route("/+similar_names/<itemname:item_name>")
@@ -3040,7 +3344,7 @@ def global_tags(namespace):
     tags_counts = {}
     for meta in metas:
         tags = meta.get(TAGS, [])
-        logging.debug(f"name {meta[NAME]!r} rev {meta[REVID]} tags {tags!r}")
+        logger.debug(f"name {meta[NAME]!r} rev {meta[REVID]} tags {tags!r}")
         for tag in tags:
             tags_counts[tag] = tags_counts.setdefault(tag, 0) + 1
     tags_counts = sorted(tags_counts.items())
@@ -3093,7 +3397,12 @@ def template(filename):
 
     used for (but not limited to) translation of javascript / css / html
     """
-    content = render_template(filename)
+    try:
+        content = render_template(filename)
+    except TemplateNotFound:
+        # filename is unvalidated caller input, e.g. a browser probing
+        # for a nonexistent *.js.map.
+        abort(404)
     ct, enc = mimetypes.guess_type(filename)
     response = make_response((content, 200, {"content-type": ct or "text/plain;charset=utf-8"}))
     if ct in ["application/javascript", "text/css", "text/html"]:
@@ -3116,160 +3425,9 @@ def template(filename):
     return response
 
 
-@frontend.route("/+tickets", methods=["GET", "POST"])
-def tickets():
-    """
-    Show a list of ticket items
-    """
-    if request.method == "POST":
-        query = request.form["q"]
-        status = request.form["status"]
-    else:
-        query = None
-        status = "open"
-
-    current_timestamp = datetime.now().strftime("%Y_%m_%d-%H_%M_%S")
-    idx_name = ALL_REVS
-    qp = flaskg.storage.query_parser([TAGS, SUMMARY, CONTENT, ITEMID], idx_name=idx_name)
-    term1 = [Term(ITEMTYPE, ITEMTYPE_TICKET)]
-    term2 = []
-    if query:
-        term2.append(qp.parse(query))
-
-    if status == "open":
-        term1.append(Term(CLOSED, False))
-    elif status == "closed":
-        term1.append(Term(CLOSED, True))
-
-    selected_tags = set(request.args.getlist("selected_tags"))
-    term1.extend(Term(TAGS, tag) for tag in selected_tags)
-    assigned_username = request.args.get(ASSIGNED_TO) or query
-    user = [Term(NAME, assigned_username)]
-    user.append(Term(CONTENTTYPE, CONTENTTYPE_USER))
-    user = And(user)
-
-    with flaskg.storage.indexer.ix[LATEST_REVS].searcher() as searcher:
-        if assigned_username:
-            selected_user = searcher.search(user, limit=None)
-            if selected_user:
-                assigned_to = selected_user[0][ITEMID]
-                term2.append(Term(ASSIGNED_TO, assigned_to))
-            elif not query:
-                term2 = []
-                term1 = []
-        q = None
-        # There are two cases when the user uses the search box in the ticket tracker and other
-        # when user clicks on Assignee name in the ticket's table to view all tickets assigned to him
-        # E.g. of link for second case is  +tickets?assigned_to=username .
-        # For the first case, i.e. when using the search box, variable 'query' (i.e. what ever is searched)
-        # should be present either in TAGS, SUMMARY, CONTENT, ITEMID 'or' ASSIGNED_TO 'and' should be
-        # of given status (closed or open).
-        # While in second case we have to get all the results having given status 'and'
-        # Assigned_to = request.args.get(ASSIGNED_TO).
-        # In first case we use 'and' while in second case we use 'or' while adding the assigned_to condition
-        # to retrieve the results.
-        if query:
-            term2 = Or(term2)
-            term1.extend([term2])
-        else:
-            term1.extend(term2)
-        q = And(term1)
-        results = searcher.search(q, limit=None)
-        tags = get_itemtype_specific_tags(ITEMTYPE_TICKET)
-        return render_template(
-            "tickets.html",
-            results=results,
-            query=query,
-            status=status,
-            tags=tags,
-            selected_tags=selected_tags,
-            current_timestamp=current_timestamp,
-        )
-
-
-@frontend.route("/+tickets/query", methods=["GET", "POST"])
-def ticket_search():
-    """
-    Suggest duplicate tickets while a new ticket is being created. Executed multiple times as user types/clicks.
-
-    TODO: not useful as is, suggestions must match every word in ticket summary.
-    Clicking radio buttons create updates but values seem to have no effect on results.
-    Better suggestions may come from matching on tag values.
-    """
-    form = AdvancedSearchForm()
-    suggested_tags = get_itemtype_specific_tags(ITEMTYPE_TICKET)
-    results = []
-
-    with flaskg.storage.indexer.ix[LATEST_REVS].searcher() as searcher:
-        if request.method == "POST":
-            effort = request.form.get("effort")
-            difficulty = request.form.get("difficulty")
-            severity = request.form.get("severity")
-            priority = request.form.get("priority")
-            tags = request.form.get("tags")
-            assigned_to = request.form.get("assigned_to")
-            author = request.form.get("author")
-            term = [Term(ITEMTYPE, ITEMTYPE_TICKET)]
-            if effort:
-                term.append(Term(EFFORT, effort))
-            if difficulty:
-                term.append(Term(DIFFICULTY, difficulty))
-            if severity:
-                term.append(Term(SEVERITY, severity))
-            if priority:
-                term.append(Term(PRIORITY, priority))
-            if tags:
-                term.append(Term(TAGS, tags))
-            if author:
-                term.append(Term(USERID, author))
-            if assigned_to:
-                term.append(Term(ASSIGNED_TO, assigned_to))
-
-            query = And(term)
-            results = searcher.search(query, sortedby=NAME_EXACT, limit=None)
-
-        return render_template(
-            "ticket/advanced.html",
-            search_form=form,
-            ticket_results=results,
-            suggested_tags=suggested_tags,
-            timestamp=datetime.fromtimestamp,
-            is_ticket=True,
-        )
-
-
-@frontend.route("/+comment", defaults=dict(item_name=""), methods=["POST"])
-def comment(item_name):
-    """
-    Initiated by tickets.js when user clicks Save button adding a reply to a prior comment.
-
-    An html fragment formatting a new comment is produced. It is inserted into the page via javascript.
-    """
-    itemid = request.form.get("refers_to")
-    reply_to = request.form.get("reply_to")
-    data = request.form.get("data")
-    if data:
-        current_timestamp = datetime.now().strftime("%Y_%m_%d-%H_%M_%S")
-        item_name = str(itemid) + "/" + "comment_" + str(current_timestamp)
-        item = Item.create(item_name)
-        item.modify(
-            {},
-            data=data,
-            element="comment",
-            contenttype_guessed="text/x.moin.wiki;charset=utf-8",
-            refers_to=itemid,
-            reply_to=reply_to,
-            author=flaskg.user.name[0],
-        )
-        item = Item.create(item.name, rev_id=CURRENT)
-        return render_template(
-            "ticket/comment.html", comment=item, render_comment_data=render_comment_data, datetime=datetime
-        )
-
-
 @frontend.route("/+new", methods=["GET", "POST"])
 def new():
-    # TODO: Implement creation of blog entries and ticket items
+    # TODO: Implement creation of blog entries
     raise NotImplementedError
 
 
@@ -3278,16 +3436,40 @@ def add_security_headers(resp):
     return add_csp_headers(resp)
 
 
-def add_csp_headers(resp):
-    if app.cfg.content_security_policy:
-        resp.headers["Content-Security-Policy"] = app.cfg.content_security_policy
-    if app.cfg.content_security_policy_report_only:
-        resp.headers["Content-Security-Policy-Report-Only"] = (
-            f"{app.cfg.content_security_policy_report_only} report-uri {url_for('frontend.cspreport')}; "
+@frontend.errorhandler(BadRequest)
+def bad_request(error):
+    # custom HTML page for HTTP 400
+    setattr(flaskg, "no_variable_injection", True)
+    return render_template("400.html", msg=error), 400
+
+
+def internal_error(error):
+    # Unhandled exception: log it with an Error ID and render the generic
+    # error box. Never leak tracebacks to the client.
+    error_id = uuid.uuid4().hex[:12]
+    logger.exception("Unhandled exception %s path=%s", error_id, request.path)
+    # Compose the description from crash.html's msgids so the existing
+    # translations apply; a single new string would be untranslated.
+    content = render_template(
+        "error.html",
+        title=_("Internal error"),
+        description=_("An unexpected error occurred.")
+        + " "
+        + _(
+            "More details have been logged. The following data will be helpful for the site admin in locating the corresponding log entries:"
         )
-    return resp
+        + " "
+        + _("Error ID")
+        + " "
+        + error_id,
+    )
+    return content, 500
 
 
 @frontend.errorhandler(404)
 def page_not_found(e):
+    if getattr(flaskg, "no_variable_injection", False):
+        # is_static_content() paths skip cfg setup, so the themed
+        # 404.html would itself crash rendering.
+        return e.get_response()
     return render_template("404.html", path=request.path, item_name=e.description), 404

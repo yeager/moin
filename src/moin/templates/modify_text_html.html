@@ -7,14 +7,29 @@
 
     The data_editor macro defines the textarea used by the CKEditor to edit HTML items.
 #}
+{% if user.use_html_editor %}
+    {% import "utils.html" as utils with context %}
 
-{% macro extra_head() %}
-    <script type="text/javascript" src="{{ url_for('serve.files', name='ckeditor', filename='ckeditor.js') }}"></script>
-    <link rel="stylesheet" href="{{ url_for('serve.files', name='ckeditor', filename='contents.css') }}">
-    {#- prevent ckeditor css from making body font-size 12px #}
-    <style>body {font-size: 1em;}</style>
-{% endmacro %}
+    {% macro extra_head() %}
+        <script src="{{ url_for('static', filename='js/ckeditor5.umd.js') }}" {{ utils.nonce() }}></script>
+        <script src="{{ url_for('static', filename='js/editor.js') }}" {{ utils.nonce() }}></script>
+        <link rel="stylesheet" href="{{ url_for('static', filename='css/ckeditor5.css') }}">
+        {#- prevent ckeditor css from making body font-size 12px #}
+        <style>body {font-size: 1em;}</style>
+    {% endmacro %}
 
-{% macro data_editor(form, item_name) %}
-    {{ gen.textarea(form['data_text'], class='ckeditor', rows=form.rows|string, cols=form.cols|string) }}
-{% endmacro %}
+    {% macro data_editor(form, item_name) %}
+        {{ gen.textarea(form['data_text'], class='ckeditor', rows=form.rows|string, cols=form.cols|string) }}
+    {% endmacro %}
+{% else %}
+    {% from "modify_binary.html" import data_editor as base_editor with context %}
+
+    {% macro data_editor(form, item_name) %}
+        {% set textarea_rows = '1' if edit_rows == '0' else edit_rows %}
+        {% set cls = 'moin-edit-content moin-autosize' if edit_rows == '0' else 'moin-edit-content' %}
+        <input type="button" id="moin-toggle-fixed-font-button" value="{{ _('Toggle font width') }}" class="moin-button moin-textarea-font" >
+        {{ gen.textarea(form['data_text'], rows=textarea_rows|string, class=cls, **kwargs) }}
+        {{ base_editor(form) }}
+        <br>
+    {% endmacro %}
+{% endif %}

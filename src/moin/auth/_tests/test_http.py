@@ -6,20 +6,21 @@
 Tests for auth.http.
 """
 
-from flask import g as flaskg
-from flask import request as flask_request
-
-from moin.user import create_user
-from moin.auth.http import HTTPAuthMoin
-from moin.constants.misc import ANON
-
 import pytest
 
+from flask import request as flask_request
 
+from moin import flaskg
+from moin.auth.http import HTTPAuthMoin
+from moin.constants.misc import ANON
+from moin.user import create_user
+
+
+@pytest.mark.usefixtures("_req_ctx", "custom_setup")
 class TestHTTPAuthMoin:
     """Tests for HTTPAuthMoin."""
 
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def custom_setup(self):
         class Auth:
             def __init__(self):

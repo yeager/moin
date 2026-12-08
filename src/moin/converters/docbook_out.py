@@ -8,20 +8,27 @@ MoinMoin - DocBook output converter.
 Convert an internal document tree into a DocBook v5 document.
 """
 
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
+
 from emeraldtree import ElementTree as ET
 
-from moin.utils.tree import html, moin_page, xlink, docbook, xml
 from moin.constants.contenttypes import CONTENTTYPE_NONEXISTENT
+from moin.converters.base import ConverterBase
+from moin.log import getLogger
 from moin.utils.mime import Type, type_moin_document
+from moin.utils.tree import html, moin_page, xlink, docbook, xml
 
 from . import default_registry, ElementException
 
-from moin import log
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Converter application/x.moin.document -> application/docbook+xml
     """
@@ -34,25 +41,38 @@ class Converter:
     admonition_tags = {"caution", "important", "note", "tip", "warning"}
 
     # DOM tree elements that can be easily converted into a DocBook
-    # element, without attributes.
+    # element, without extra attributes ("standard attributes" are copied).
     simple_tags = {
-        "code": docbook.literal,
-        "emphasis": docbook.emphasis,
+        "code": docbook.code,
+        "kbd": docbook.userinput,
         "list-item": docbook.varlistentry,
         "list-item-label": docbook.term,
+        "literal": docbook.literal,
         "quote": docbook.quote,
+        "samp": docbook.computeroutput,
+        "p": docbook.simpara,
+        "sub": docbook.subscript,
+        "sup": docbook.superscript,
     }
 
-    # We store the standard attributes of an element.
-    # Once we have been able to put it into an output element,
-    # we clear this attribute.
-    standard_attribute = {}
+    # HTML tags that do not have equivalents in the Moinpage DOM tree are
+    # stored in the html-tag attribute, e.g. <emphasis html-tag="cite">
+    html_tags = {
+        "abbr": docbook.abbrev,
+        # "address": ??? # contact info != docbook.address == postal address
+        "cite": docbook.citetitle,
+        "dfn": docbook.firstterm,
+        "i": docbook.foreignphrase,
+        # "mark": ???  # marked or highlighted for reference purposes
+        # "small": ???  # side comment (small print)
+        "var": docbook.varname,
+    }
 
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, element, **kw):
+    def __call__(self, data: Any, **kwargs: Any) -> Any:
         self.section_children = {}
         self.parent_section = 0
         self.current_section = 0
@@ -60,12 +80,12 @@ class Converter:
         self.root_section = 10
         # We can define the title of the document
         # using the title keyword in the argument
-        if "title" in kw:
-            self.title = kw["title"]
+        if "title" in kwargs:
+            self.title = kwargs["title"]
         else:
             self.title = "Untitled"
 
-        return self.visit(element)
+        return self.visit(data)
 
     def do_children(self, element):
         """
@@ -89,11 +109,12 @@ class Converter:
 
     def new(self, tag, attrib, children):
         """
-        Return a new element in the DocBook tree.
+        Return a new element in the DocBook tree or attach it to the section.
+
+        TODO: consistently return an element or None.
+              Suggestion: always attach the new element at the "right place"
+              and also return (for additions from the calling method).
         """
-        if self.standard_attribute:
-            attrib.update(self.standard_attribute)
-            self.standard_attribute = {}
         if self.current_section > 0:
             self.section_children[self.current_section].append(ET.Element(tag, attrib=attrib, children=children))
         else:
@@ -105,24 +126,30 @@ class Converter:
 
         It first converts the children of the element,
         and then the element itself.
+
+        The "standard attributes" `xml:id`, `xml:base`, and `xml:lang` are
+        copied to the new element. Attributes in `attrib` have precedence.
+
+        TODO: consistently return an element or None (see `new()` above).
         """
+        attrib = self.get_standard_attributes(element) | attrib
         children = self.do_children(element)
         return self.new(tag, attrib, children)
 
-    def get_standard_attributes(self, element):
+    def get_standard_attributes(self, element) -> dict:
         """
-        We will extract the standard attributes of the element, if any.
-        We save the result in standard_attribute.
+        Return the "standard attributes" of `element`.
+
+        Return a dictionary with the `common attributes`_
+        "xml:id", "xml:base", and "xml:lang".
+
+        __ https://tdg.docbook.org/tdg/5.1/ref-elements.html#common.attributes
         """
         result = {}
         for key, value in element.attrib.items():
-            if key.uri == xml:
+            if key in (xml.id, xml.base, xml.lang):
                 result[key] = value
-        if result:
-            # We clear standard_attribute, if ancestror attribute
-            # was stored and has not been written in to the output,
-            # anyway the new standard attributes will get higher priority
-            self.standard_attribute = result
+        return result
 
     def visit(self, element):
         """
@@ -150,16 +177,13 @@ class Converter:
         We will choose the most appropriate procedure to convert
         the element according to the tag name
         """
-        # Save the standard attribute of the element
-        self.get_standard_attributes(element)
-
         # Check if we can a simple conversion
         if element.tag.name in self.simple_tags:
             return self.visit_simple_tag(element)
 
         # Check that the tag is supported
         if element.tag.name in self.unsupported_tags:
-            logging.warning(f"Unsupported tag : {element.tag.name}")
+            logger.warning(f"Unsupported tag : {element.tag.name}")
             return self.do_children(element)
 
         method_name = "visit_moinpage_" + element.tag.name.replace("-", "_")
@@ -168,17 +192,17 @@ class Converter:
             return method(element)
 
         # Otherwise we process the children of the unknown element
-        logging.warning(f"Unknown tag : {element.tag.name}")
+        logger.warning(f"Unknown tag : {element.tag.name}")
         return self.do_children(element)
 
     def visit_moinpage_a(self, element):
         """
         LINK Conversion.
 
-        Link are defined using the XLINK namespace either
-        for the DOM Tree and in DocBook specification, so
+        Links are defined using the XLINK namespace in both,
+        the Moinpage DOM Tree and the DocBook specification, so
         the converter can just copy each xlink: attribute
-        into an <link> tag.
+        into a <link> tag.
         """
         attrib = {}
         for key, value in element.attrib.items():
@@ -188,7 +212,7 @@ class Converter:
 
     def visit_moinpage_admonition(self, element):
         """
-        There is 5 admonition in DocBook, which are also supported
+        There are 5 admonition types in DocBook, out of 9 supported
         in the DOM Tree.
 
         For instance: <caution> --> <admonition type='caution'>
@@ -206,8 +230,9 @@ class Converter:
         <blockcode>text</blockcode> --> <screen><![CDATA[text]]></scren>
         """
         code_str = "".join(element)
+        attrib = self.get_standard_attributes(element)
         children = "".join(["<![CDATA[", code_str, "]]>"])
-        return self.new(docbook.screen, attrib={}, children=children)
+        return self.new(docbook.screen, attrib, children)
 
     def visit_moinpage_blockquote(self, element):
         """
@@ -222,6 +247,10 @@ class Converter:
                 <simpara>text</text>
             </blockquote>
 
+        TODO: Do we really want to add an attribution to "Unknown"?
+              The <attribution> is optional in DocBook 5.1.
+              https://tdg.docbook.org/tdg/5.1/blockquote.html
+
         Expand::
 
         <blockquote source="author">text</blockquote>
@@ -235,12 +264,36 @@ class Converter:
         """
         author = element.get(moin_page("source"))
         if not author:
-            # TODO: Internationalization
+            # TODO: Internationalization (or just leave out)
             author = "Unknown"
         attribution = self.new(docbook("attribution"), attrib={}, children=[author])
         children = self.do_children(element)
         para = self.new(docbook("simpara"), attrib={}, children=children)
-        return self.new(docbook("blockquote"), attrib={}, children=[attribution, para])
+        attrib = self.get_standard_attributes(element)
+        return self.new(docbook("blockquote"), attrib, children=[attribution, para])
+
+    def visit_moinpage_div(self, element):
+        """
+        Convert <div> element.
+
+        There is no <div> analogue in DocBook, check for a
+        compatibility "html:class" refering to a block element,
+        otherwise just process the children.
+        """
+        if cls := element.get(html.class_):
+            if cls.startswith("db-"):
+                tagname = cls.removeprefix("db-")
+                if tagname == "article":
+                    # see visit_moinpage_page()
+                    return self.do_children(element)
+                return self.new_copy(docbook(tagname), element, attrib={})
+        return self.do_children(element)
+
+    def visit_moinpage_emphasis(self, element):
+        # emphasized text, typically styled italic
+        if element.get(moin_page.html_tag) in self.html_tags:
+            return self.new_copy(self.html_tags[element.get(moin_page.html_tag)], element, attrib={})
+        return self.new_copy(docbook.emphasis, element, attrib={})
 
     def visit_moinpage_h(self, element):
         """
@@ -332,27 +385,24 @@ class Converter:
 
     def visit_moinpage_note(self, element):
         """
-        <note note-class="footnote"><note-body>text</note-body></note>
+        <note note-class="footnote"><p>text</p></note>
           --> <footnote><simpara>text</simpara></footnote>
         """
+        if len(element) == 0:
+            # Moin uses an empty <note> as placeholder for a "footnotes" list;
+            # there is no such placeholder in DocBook.
+            return
         note_class = element.get(moin_page("note-class"))
-        # We only convert footnote, we do not convert endnote yet
-        if note_class != "footnote":
-            return
+        if note_class == "footnote":  # as of 2026/05, all notes are footnotes
+            attrib = self.get_standard_attributes(element)
+            return self.new(docbook.footnote, attrib, children=self.do_children(element))
 
-        # We will check the presence of a body
-        body = None
-        for child in element:
-            if isinstance(child, ET.Element):
-                if child.tag.uri == moin_page:
-                    if child.tag.name == "note-body":
-                        body = self.do_children(child)
-        # We process note only with note-body child
-        if not body:
-            return
-
-        body = self.new(docbook.simpara, attrib={}, children=body)
-        return self.new(docbook.footnote, attrib={}, children=[body])
+    def visit_moinpage_noteref(self, element):
+        """
+        <noteref xlink:href='#fn' /> --> <footnoteref linkend='fn' />
+        """
+        href = str(element.get(xlink.href, "#noteref with missing href"))
+        return self.new(docbook.footnoteref, attrib={docbook.linkend: href.removeprefix("#")}, children=[])
 
     def visit_moinpage_object(self, element):
         """
@@ -388,7 +438,8 @@ class Converter:
                 return
         else:
             return
-        return self.new(docbook.inlinemediaobject, attrib={}, children=[object_element])
+        object_attrib = self.get_standard_attributes(element)
+        return self.new(docbook.inlinemediaobject, attrib=object_attrib, children=[object_element])
 
     def visit_moinpage_table(self, element):
         # TODO: Attributes conversion
@@ -398,9 +449,9 @@ class Converter:
             title = f"Table {self.table_counter}"
         self.table_counter += 1
         caption = ET.Element(docbook("caption"), attrib={}, children=[title])
-        children = [caption]
-        children.extend(self.do_children(element))
-        return self.new(docbook.table, attrib={}, children=children)
+        attrib = self.get_standard_attributes(element)
+        children = [caption, *self.do_children(element)]
+        return self.new(docbook.table, attrib, children)
 
     def visit_moinpage_table_body(self, element):
         # TODO: Attributes conversion
@@ -470,39 +521,20 @@ class Converter:
 
         raise RuntimeError(f"page:page need to contain exactly one page body tag, got {element[:]!r}")
 
-    def visit_moinpage_p(self, element):
-        """
-        If we have a title attribute for p, we return a para,
-        with a <title> child.
-        Otherwise we return a <simpara>.
-        """
-        title_attr = element.get(html("title"))
-        if title_attr:
-            print(title_attr)
-            children = []
-            title_elem = self.new(docbook("title"), attrib={}, children=[title_attr])
-            children.append(title_elem)
-            children.extend(self.do_children(element))
-            return self.new(docbook.para, attrib={}, children=children)
-        else:
-            return self.new_copy(docbook.simpara, element, attrib={})
-
     def visit_moinpage_span(self, element):
         """
-        The span element is used in the DOM Tree to define some specific formatting.
-        So each attribute will give different resulting tag.
+        Handle generic inline container.
 
-        TODO: Add support for text-decoration attribute
-        TODO: Add support for font-size attribute
+        Besides carrying ID or class info, the span element is used in the
+        "Moinpage" tree to define specific element (sub)types or formatting.
+        So it may stand for different inline elements (cf. html_in/html_out).
         """
-        # Check for the attributes of span
-        for key, value in element.attrib.items():
-            if key.name == "baseline-shift":
-                if value == "super":
-                    return self.new_copy(docbook.superscript, element, attrib={})
-                if value == "sub":
-                    return self.new_copy(docbook.subscript, element, attrib={})
-
+        if element.get(moin_page.html_tag) in self.html_tags:
+            return self.new_copy(self.html_tags[element.get(moin_page.html_tag)], element, attrib={})
+        if cls := element.get(html.class_):
+            if cls.startswith("db-"):
+                tagname = cls.removeprefix("db-")
+                return self.new_copy(docbook(tagname), element, attrib={})
         return self.new_copy(docbook.phrase, element, attrib={})
 
     def visit_moinpage_strong(self, element):

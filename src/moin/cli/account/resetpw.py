@@ -2,6 +2,7 @@
 # Copyright: 2008 MoinMoin:JohannesBerg
 # Copyright: 2011 MoinMoin:ReimarBauer
 # Copyright: 2023 MoinMoin project
+# Copyright: 2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -11,12 +12,11 @@ MoinMoin - CLI command to set a user password.
 import sys
 import click
 
-from flask import current_app as app
 from flask.cli import FlaskGroup
 
-from moin.constants.keys import ITEMID, NAME, NAME_EXACT, EMAIL, EMAIL_UNVALIDATED
+from moin import current_app, log, user
 from moin.app import create_app, before_wiki
-from moin import user, log
+from moin.constants.keys import ITEMID, NAME, NAME_EXACT, EMAIL, EMAIL_UNVALIDATED
 
 logging = log.getLogger(__name__)
 
@@ -103,13 +103,18 @@ def SetPassword(name, uid, password, all_users, notify, verbose, subject, text, 
         print("Incorrect number of arguments.")
         sys.exit(1)
 
-    if notify and not app.cfg.mail_enabled:
+    if notify and not current_app.cfg.mail_enabled:
         print("This wiki is not enabled for mail processing. The --notify option requires this. Aborting...")
         sys.exit(1)
 
     if text_from_file:
-        with open(text_from_file) as f:
-            text = f.read().decode("utf-8")
+        try:
+            with open(text_from_file, "r", encoding="utf-8") as f:
+                text = f.read()
+        except ValueError:
+            raise click.ClickException(f"The file '{text_from_file}' is not a valid UTF-8 file.")
+        except OSError as e:
+            raise click.ClickException(f"Cannot read '{text_from_file}': {e.strerror}")
 
     before_wiki()
     if uid:
@@ -140,7 +145,8 @@ def SetPassword(name, uid, password, all_users, notify, verbose, subject, text, 
         try:
             set_password(uid, password, notify=notify, skip_invalid=skip_invalid, subject=subject, text=text)
         except Fault as err:
-            status = "FAILURE: [%s]" % str(err)
+            logging.error("ERROR: %s" % str(err))
+            status = "FAILED"
         else:
             status = "SUCCESS"
         if verbose:

@@ -73,7 +73,7 @@ Level 2
 ###### Level 6 ######
 
 **NOTE**: The "Level 1" and "level 2" headings above are styled with CSS to appear as headings
-but not complicate the table of contents. 
+but not complicate the table of contents.
 
 Preformatted Code
 -----------------
@@ -108,16 +108,16 @@ End preformatted code
     Paragraphs are separated
     by a blank line.
 
-    To force a line break, end a line
-    with 2 spaces.
+    To force a line break, end a line with 2 spaces or a <br />
+    HTML line break tag.
 
 **Result:**
 
 Paragraphs are separated
 by a blank line.
 
-To force a line break, end a line  
-with 2 spaces.
+To force a line break, end a line with 2 spaces or a <br />
+HTML line break tag.
 
 ----
 
@@ -189,12 +189,12 @@ Reference links have two parts. Somewhere in the document the link id is defined
 
 Images and transclusions are similar to links with both an inline and a reference style,
 but they start with an exclamation point character. The target image or item is inserted
-into the rendered page. 
+into the rendered page.
 
 |**Markup**|**Result**|
 |----------|----------|
 |`![Alt text](help-common/logo.png "Optional title")`|![Alt text](help-common/logo.png "Optional title")|
-|`![remote image](http://static.moinmo.in/logos/moinmoin.png)`|![remote image](http://static.moinmo.in/logos/moinmoin.png)|
+|`![remote image](https://static.moinmo.in/logos/moinmoin.png)`|![remote image](https://static.moinmo.in/logos/moinmoin.png)|
 |`[1]: help-common/logo.png`|# to define a reference link place declaration on a separate line, it creates no visible output, the example below uses this|
 |`![Alt text][1]`|![Alt text][1]|
 |`![Subitem content](/Subitem)`|![Subitem content](/Subitem) # content of subitem is rendered\
@@ -536,7 +536,7 @@ To highlight code syntax, wrap the code in triple backtick (`) or tilde (~) char
     alert(s);
     ```
 
-    ~~~ {python}
+    ~~~ python
     def hello():
        print "Hello World!"
     ~~~
@@ -548,7 +548,7 @@ var s = "JavaScript syntax highlighting";
 alert(s);
 ```
 
-~~~ {python}
+~~~ python
 def hello():
    print "Hello World!"
 ~~~

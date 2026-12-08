@@ -6,15 +6,16 @@
 MoinMoin - tests for moin.macros.DateTime.
 """
 
+import pytest
 import time
 
-from flask import g as flaskg
-
+from moin import flaskg
 from moin.macros.DateTime import Macro
 from moin.utils import utcfromtimestamp
 from moin.utils.show_time import format_date_time
 
 
+@pytest.mark.usefixtures("_req_ctx")
 def test_Macro():
     """Test Macro.macro."""
     flaskg.user.valid = True  # show_time creates ISO 8601 dates if user is not logged in
@@ -29,11 +30,8 @@ def test_Macro():
 
     arguments = ["2023-08-07T11:11:11", "argument2"]
     result = macro_obj.macro("content", arguments, "page_url", "alternative")
-    expected = [
-        "Aug 7, 2023, 11:11:11\u202fAM",
-        "Aug 7, 2023, 11:11:11 AM",
-    ]  # TODO: The second entry can be removed in the future
-    assert result in expected
+    expected = "Aug 7, 2023, 11:11:11\u202fAM"
+    assert result == expected
 
     flaskg.user.valid = False
     result = macro_obj.macro("content", arguments, "page_url", "alternative")

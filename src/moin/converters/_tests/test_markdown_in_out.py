@@ -7,30 +7,45 @@
 MoinMoin - Tests for Markdown->DOM->Markdown using markdown_in and markdown_out converters
 """
 
-from collections import namedtuple
+from typing import Final
+
 import pytest
+
+from collections import namedtuple
 from flask import Flask
 
 from emeraldtree import ElementTree as ET
 
 from . import serialize, XMLNS_RE, TAGSTART_RE
 
+from moin.converters.markdown_in import Converter as ConverterIn
+from moin.converters.markdown_out import Converter as ConverterOut
+from moin.utils.render import RenderContext
 from moin.utils.tree import moin_page, xlink, xinclude, html, xml
-from moin.converters.markdown_in import Converter as conv_in
-from moin.converters.markdown_out import Converter as conv_out
-
 
 DefaultConfig = namedtuple("DefaultConfig", ("markdown_extensions",))
-config = DefaultConfig(markdown_extensions=[])
 
 
+@pytest.fixture
+def _app_context_with_markdown_extensions_config():
+    """
+    A fixture providing an application context with just the Moin2 configuration
+    settings required by the markdown_in_out converter.
+    """
+    app = Flask(__name__)
+    app.cfg = DefaultConfig(markdown_extensions=[])
+    with app.app_context() as context:
+        yield context
+
+
+@pytest.mark.usefixtures("_app_context_with_markdown_extensions_config")
 class TestConverter:
 
     input_namespaces = 'xmlns="{}" xmlns:page="{}" xmlns:xlink="{}" xmlns:xinclude="{}" xmlns:html="{}"'.format(
         moin_page.namespace, moin_page.namespace, xlink.namespace, xinclude.namespace, html.namespace
     )
 
-    namespaces = {
+    namespaces: Final = {
         moin_page.namespace: "page",
         xlink.namespace: "xlink",
         xinclude.namespace: "xinclude",
@@ -38,41 +53,80 @@ class TestConverter:
         xml.namespace: "xml",
     }
 
+    render_context = RenderContext(allow_style_attributes=True, use_nonces=False, convert_inline_style=False)
+
     input_re = TAGSTART_RE
     output_re = XMLNS_RE
 
-    def setup_class(self):
-        # mock patching flask.current_app.cfg does not work here as for speccing the original object is called and that causes a "RuntimeError: working outside of application context"
-        app = Flask(__name__)
-        # DefaultConfig doesn't work here as it does not provide all the defaults required to be initialized
-        app.cfg = config
-        ctx = app.app_context()
-        ctx.push()
-        with ctx:
-            self.conv_in = conv_in()
-        self.conv_out = conv_out()
+    def handle_input(self, input):
+        i = self.input_re.sub(r"\1 " + self.input_namespaces, input)
+        return ET.XML(i)
 
+    def handle_output(self, elem, **options):
+        return elem
+
+    def serialize_strip(self, elem, **options):
+        result = serialize(elem, namespaces=self.namespaces, **options)
+        return self.output_re.sub("", result)
+
+    def do(self, input, output, args={}):
+        conv_in = ConverterIn()
+        out = conv_in(input, "text/x-markdown;charset=utf-8", **args)
+        conv_out = ConverterOut(self.render_context)
+        out = conv_out(self.handle_input(self.serialize_strip(out)), **args)
+        # assert self.handle_output(out) == output
+        assert (
+            self.handle_output(out).strip() == output.strip()
+        )  # TODO: revert to above when number of \n between blocks in moinwiki_out.py is stable
+
+    # simple input: the round-trip results in the same output
     data = [
-        ("Text", "Text\n"),
-        ("Text\n\nText\n", "Text\n\nText\n"),
-        ("xxx\n\n------\n\n------\n\n------\n", "xxx\n\n----\n\n----\n\n----\n"),
-        ("----\n\n------\n\n--------\n", "----\n\n----\n\n----\n"),
-        ("**strong**\n", "**strong**\n"),
-        ("*emphasis*\n", "*emphasis*\n"),
-        ("    blockcode\n", "    blockcode\n"),
-        ("`monospace`\n", "`monospace`\n"),
-        ("<strike>stroke</strike>\n", "<strike>stroke</strike>\n"),
-        # <ins> is changed to <u>
-        ("<ins>underline</ins>\n", "<u>underline</u>\n"),
-        ("<big>larger</big>\n", "<big>larger</big>\n"),
-        ("<small>smaller</small>\n", "<small>smaller</small>\n"),
-        ("<sup>super</sup>script\n", "<sup>super</sup>script\n"),
-        ("<sub>sub</sub>script\n", "<sub>sub</sub>script\n"),
-        ("<hr>\n\n<hr>\n\n<hr>\n", "----\n\n----\n\n----\n"),
+        "Text",
+        "paragraph 1\n\nparagraph 2",
+        "**strong**",
+        "*emphasis*",
+        "    blockcode",
+        "`monospace`",
+        "line <br />\nbreak",
+        "<abbr>etc.</abbr>",
+        "<cite>Winnie-the-Pooh</cite>",
+        "<dfn>term</dfn>",
+        "<ins>inserted</ins>",
+        "<del>deleted</del>",
+        "<kbd>Ctrl-X</kbd><",
+        "see <mark>here</mark>",
+        "<q>cogito ergo sum</q>",
+        "<s>no longer accurate</s>",
+        "<samp>Error 33</samp>",
+        "<small>fine print</small>",
+        '<span class="red" id="dwarf">star</span>',
+        "<sup>super</sup>script",
+        "<sub>sub</sub>script",
+        "<u>annotated</u>",
+        "<var>n</var> times",
     ]
 
+    @pytest.mark.parametrize("sample", data)
+    def test_base(self, sample):
+        self.do(sample, sample)
+
+    # input variants: the round-trip results in "normalized" Markdown
+    data = (
+        ("paragraph 1\n\n\n\nparagraph 2", "paragraph 1\n\nparagraph 2"),
+        ("xxx\n\n------\n\n------\n\n------\n", "xxx\n\n----\n\n----\n\n----\n"),
+        ("----\n\n------\n\n--------\n", "----\n\n----\n\n----\n"),
+        ("<hr>\n\n<hr>\n\n<hr>\n", "----\n\n----\n\n----\n"),
+        ("line  \nbreak", "line<br />\nbreak"),
+        ("<code>Code</code>", "`Code`"),
+        # we accept outdated HTML elements but map them to recommended substitute
+        ("<acronym>DC</acronym>", "<abbr>DC</abbr>"),  # in HTML5, <acronym> is deprecated in favour of <abbr>
+        ("<big>larger</big>\n", '<span class="moin-big">larger</span>'),  # <big> is obsolete
+        ("<strike>stroke</strike>\n", "<s>stroke</s>"),  # <strike> is obsolete since HTML 4.1
+        ("<tt>literal</tt>", '<span class="monospaced">literal</span>'),
+    )
+
     @pytest.mark.parametrize("input,output", data)
-    def test_base(self, input, output):
+    def test_normalize(self, input, output):
         self.do(input, output)
 
     data = [
@@ -100,7 +154,7 @@ class TestConverter:
         ),
         # TODO: wrong output, creates indented blockcode, loses fenced code language
         (
-            '~~~ {python}\ndef hello():\n    print "Hello World!"\n~~~\n',
+            '~~~ python\ndef hello():\n    print "Hello World!"\n~~~\n',
             '    def hello():\n        print "Hello World!"\n',
         ),
         ("~~~\nddd\neee\nfff\n~~~\n", "    ddd\n    eee\n    fff\n"),
@@ -179,36 +233,13 @@ class TestConverter:
         ('\n![Alt text](png "Optional title")', '\n![Alt text](png "Optional title")\n'),
         ("![Alt text](png)", "![Alt text](png)\n"),
         ('![Alt text][logo]\n[logo]: png "Optional title attribute"', '![Alt text](png "Optional title attribute")\n'),
-        # alt defined twice
         (
             "![remote image](http://static.moinmo.in/logos/moinmoin.png)",
-            '![remote image](http://static.moinmo.in/logos/moinmoin.png){: alt="remote image"}\n',
+            "![remote image](http://static.moinmo.in/logos/moinmoin.png)\n",
         ),
-        # alt defined twice
-        ("![Alt text](http://test.moinmo.in/png)", '![Alt text](http://test.moinmo.in/png){: alt="Alt text"}\n'),
+        ("![Alt text](http://test.moinmo.in/png)", "![Alt text](http://test.moinmo.in/png)\n"),
     ]
 
     @pytest.mark.parametrize("input,output", data)
     def test_images(self, input, output):
         self.do(input, output)
-
-    def handle_input(self, input):
-        i = self.input_re.sub(r"\1 " + self.input_namespaces, input)
-        return ET.XML(i)
-
-    def handle_output(self, elem, **options):
-        return elem
-
-    def serialize_strip(self, elem, **options):
-        result = serialize(elem, namespaces=self.namespaces, **options)
-        return self.output_re.sub("", result)
-
-    def do(self, input, output, args={}, skip=None):
-        if skip:
-            pytest.skip(skip)
-        out = self.conv_in(input, "text/x-markdown;charset=utf-8", **args)
-        out = self.conv_out(self.handle_input(self.serialize_strip(out)), **args)
-        # assert self.handle_output(out) == output
-        assert (
-            self.handle_output(out).strip() == output.strip()
-        )  # TODO: revert to above when number of \n between blocks in moinwiki_out.py is stable

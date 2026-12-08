@@ -507,6 +507,8 @@ For many themes, modifying the files noted above will be sufficient. If changes 
 views are required, copy additional template files. If there is a requirement to change
 the MoinMoin base code, please consider submitting a patch.
 
+.. _authentication:
+
 Authentication
 ==============
 MoinMoin uses a configurable `auth` list of authenticators, so the admin can
@@ -682,6 +684,8 @@ Example logging output::
 log output. Make sure you only use this for testing only and delete the logs when
 done.
 
+.. _transmission-security:
+
 Transmission security
 =====================
 Credentials
@@ -718,6 +722,9 @@ use unique credentials and not reuse passwords that are used for other purposes.
 
 Password security
 =================
+
+.. _password-strength:
+
 Password strength
 -----------------
 As you might know, many users are bad at choosing reasonable passwords and some
@@ -755,34 +762,40 @@ by::
 
     password_checker = None  # no password checking
 
+.. _password-storage:
 
 Password storage
 ----------------
 Moin never stores wiki user passwords in clear text, but uses strong
-cryptographic hashes provided by the "passlib" library, see there for details:
+cryptographic hashes. New passwords are hashed using Argon2id (via argon2-cffi),
+a modern memory-hard algorithm recommended by security experts.
 
-    https://passlib.readthedocs.io/en/stable/
+For backward compatibility, Moin can verify legacy sha512_crypt password hashes
+(from Moin 1.9.x or earlier Moin 2.x installations). These legacy hashes are
+automatically upgraded to Argon2id when users log in successfully.
 
-
-The passlib docs recommend 3 hashing schemes that have good security:
-sha512_crypt, pbkdf2_sha512 and bcrypt (bcrypt has additional binary/compiled
-package requirements, please refer to the passlib docs in case you want to use
-it).
-
-By default, we use sha512_crypt hashes with default parameters as provided
-by passlib (this is same algorithm as moin >= 1.9.7 used by default).
-
-In case you experience slow logins or feel that you might need to tweak the
-hash generation for other reasons, please read the passlib docs. moin allows
-you to configure passlib's CryptContext params within the wiki config, the
-default is this:
+By default, we use Argon2id hashes with the following parameters:
 
 ::
 
-    passlib_crypt_context = dict(
-        schemes=["sha512_crypt", ],
+    password_hasher_config = dict(
+        time_cost=2,          # Number of iterations
+        memory_cost=102400,   # Memory usage in KiB (100 MiB)
+        parallelism=8,        # Number of parallel threads
+        hash_len=16,          # Hash length in bytes
+        salt_len=16,          # Salt length in bytes
     )
 
+In case you experience slow logins or feel that you might need to tweak the
+hash generation, you can adjust these parameters. Higher values provide better
+security but slower performance. For more information about Argon2 parameters,
+see: https://argon2-cffi.readthedocs.io/
+
+**Note:** Legacy sha512_crypt hashes are automatically upgraded to Argon2id
+upon successful login, so no manual migration is required.
+
+
+.. _authorization:
 
 Authorization
 =============
@@ -1017,6 +1030,7 @@ moin documentation. Make up your own secrets::
 If you don't configure these secrets, moin will detect this and reuse Flask's
 SECRET_KEY for all secrets it needs.
 
+.. _groups:
 
 Groups
 ======
@@ -1132,6 +1146,8 @@ items with the same names::
         return CompositeDicts(ConfigDicts(dicts),
                               WikiDicts())
 
+
+.. _configure-csp:
 
 Content security policy (CSP)
 =============================
@@ -1473,28 +1489,34 @@ Mail configuration
 
 Sending Email
 --------------
-Moin can optionally send email. Possible uses:
+Moin can optionally send emails. Possible uses:
 
-* send out item change notifications
+* send notifications about item changes
 * enable users to reset forgotten passwords
 * inform admins about runtime exceptions
 
 You need to configure some settings before sending email can be supported::
 
-    # the "from:" address [Unicode]
-    mail_from = "wiki <wiki@example.org>"
+ # the "from:" email address
+ mail_from = "MoinWiki <wiki@example.org>"
 
-    # a) using an SMTP server, e.g. "mail.provider.com" with optional `:port`
-    appendix, which defaults to 25 (set None to disable mail)
-    mail_smarthost = "smtp.example.org"
+ # SMTP server with optional `:port` appendix, which defaults to 25
+ mail_smarthost = 'mail.example.org:587'
 
-    # if you need to use SMTP AUTH at your mail_smarthost:
-    #mail_username = "smtp_username"
-    #mail_password = "smtp_password"
+ # usually you need to use SMTP AUTH at your mail_smarthost:
+ mail_username = "smtp_username"
+ mail_password = "smtp_password"
 
-    # b) alternatively to using SMTP, you can use the sendmail commandline tool:
-    #mail_sendmail = "/usr/sbin/sendmail -t -i"
+If either mail_from or mail_smarthost is not set, sending emails is disabled.
 
+For CLI commands with the option '--notify' you need to configure some Flask options
+that are needed to build the URL for the password recovery link in the email. These options
+are part of the framework configuration at the end of wikiconfig::
+
+ # Following 3 lines are required for sending mails from CLI commands (e.g. account-password)
+ # SERVER_NAME = "localhost:5000"  # The hostname your wiki uses
+ # APPLICATION_ROOT = "/"  # Base prefix of your wiki (e.g. "/wiki" if behind a prefix)
+ # PREFERRED_URL_SCHEME = "https"  # Protocol you want URLs to use
 
 .. todo::
 
@@ -1505,11 +1527,11 @@ Admin Traceback Emails
 If you want to enable admins to receive Python tracebacks, you need to configure
 the following::
 
-    # list of admin emails
-    admin_emails = ["admin <admin@example.org>"]
+ # list of admin emails
+ admin_emails = ["admin <admin@example.org>"]
 
-    # send tracebacks to admins
-    email_tracebacks = True
+ # send tracebacks to admins
+ email_tracebacks = True
 
 
 Please also check the logging configuration example in `contrib/logging/email`.
@@ -1523,8 +1545,9 @@ address by clicking a link that is sent to them.
 Make sure that Moin is able to send emails (see previous section) and add the
 following line to your configuration file to enable this feature::
 
-    user_email_verification = True
+ user_email_verification = True
 
+.. _framework-configuration:
 
 =======================
 Framework Configuration
@@ -1533,20 +1556,52 @@ Framework Configuration
 Things you may want to configure for Flask and its extensions (see
 their docs for details)::
 
- # for Flask
- SECRET_KEY = 'you need to change this so it is really secret'
- DEBUG = False  # use True for development only, not for public sites!
- TESTING = False  # if true, some servers will detect file changes and restart
- #SESSION_COOKIE_NAME = 'session'
- #PERMANENT_SESSION_LIFETIME = timedelta(days=31)
- #USE_X_SENDFILE = False
- #LOGGER_NAME = 'MoinMoin'
+ # Flask settings - see the flask documentation about their meaning - caps required
+ SECRET_KEY = "WARNING: set this to a unique string to create secure cookies"
+ DEBUG = False  # ignored by the built-in server
+ TESTING = False  # if True the built-in server will detect source file changes and restart
+ # per https://flask.palletsprojects.com/en/stable/web-security/#set-cookie-options
 
- # for Flask-Caching:
- #CACHE_TYPE = 'filesystem'
- #CACHE_DIR = '/path/to/flask-cache-dir'
- #CACHE_THRESHOLD = 300  # expiration time in seconds
+ SESSION_COOKIE_SECURE = False  # flask default is False
+ SESSION_COOKIE_HTTPONLY = True  # flask default is True
+ SESSION_COOKIE_SAMESITE = "Lax"  # flask default is None
+ # SESSION_COOKIE_NAME = 'session'
+ # from datetime import timedelta  # next line requires this
+ # PERMANENT_SESSION_LIFETIME = timedelta(days=31)
 
+ # Set a default cache expiration time of 1 day
+ SEND_FILE_MAX_AGE_DEFAULT = 86400
+
+ # USE_X_SENDFILE = False
+ # LOGGER_NAME = 'MoinMoin'
+ # set TRUSTED_HOSTS to prevent host header injection (e.g. for public or intranet wikis)
+ TRUSTED_HOSTS = ["localhost", "127.0.0.1"]  # add your webserver hostnames
+
+ # Following 3 lines are required for sending mails from CLI commands (e.g. account-password)
+ # SERVER_NAME = "localhost:5000"  # The hostname your wiki uses
+ # APPLICATION_ROOT = "/"  # Base prefix of your wiki (e.g. "/wiki" if behind a prefix)
+ # PREFERRED_URL_SCHEME = "https"  # Protocol you want URLs to use
+
+ # config for flask-cache
+ # CACHE_TYPE = 'filesystem'
+ # CACHE_DIR = '/path/to/flask-cache-dir'
+ # CACHE_DEFAULT_TIMEOUT = 300  # seconds
+ # CACHE_THRESHOLD = 500  # maximum number of items before it starts deleting some
+
+ # config for flask-theme
+ # THEME_PATHS = os.path.join(Config.instance_dir, "themes")
+
+In production deployments, `TRUSTED_HOSTS` must be configured correctly.
+Otherwise, when generating absolute links for password reset, email verification, or similar flows,
+the application may trust unvalidated Host values, which can cause links in outgoing emails to point
+to an incorrect or attacker-controlled domain. Using a hostname in the request URL that is not in
+`TRUSTED_HOSTS` may lead to a "HTTP 400 - Bad Request"-Error with a message like
+`"Host <hostname> is not trusted."`.
+
+For information on the most important security-related aspects of the Flask configuration,
+see https://flask.palletsprojects.com/en/stable/web-security.
+
+.. _logging-configuration:
 
 =====================
 Logging Configuration
@@ -1557,7 +1612,7 @@ By default, logging is configured to emit output to `stderr`. This works well fo
 
 Logging is highly configurable using the `logging` module from Python’s standard library.
 
-The configuration file format is described in the official documentation:  
+The configuration file format is described in the official documentation:
 https://docs.python.org/3/library/logging.config.html#configuration-file-format
 
 Sample logging configurations can also be found in the `contrib/logging/` directory.
@@ -1580,26 +1635,42 @@ Example `logging.conf` to enable debug-level logging:
 .. code-block:: ini
 
     [loggers]
-    keys=root
+    keys=root,cspreport
 
     [handlers]
-    keys=console
+    keys=console,cspreport
 
     [formatters]
-    keys=simple
+    keys=default,simple
 
     [logger_root]
     level=DEBUG
-    handlers=console
+    handlers=console,cspreport
+
+    [logger_cspreport]
+    level=INFO
+    handlers=cspreport
+    propagate=0
+    qualname=cspreport
 
     [handler_console]
     class=StreamHandler
     level=DEBUG
-    formatter=simple
+    formatter=default
     args=(sys.stderr,)
 
-    [formatter_simple]
+    [handler_cspreport]
+    class=FileHandler
+    level=NOTSET
+    formatter=simple
+    args=('cspreport.log', 'w')
+
+    [formatter_default]
     format=%(asctime)s - %(levelname)s - %(name)s - %(message)s
+
+    [formatter_simple]
+    format=%(asctime)s %(message)s
+    datefmt=
 
 configuration in adaptor script
 ===============================
@@ -1613,7 +1684,7 @@ Alternatively, you can load the logging configuration explicitly at the beginnin
 
 Make sure to use an absolute path that points to a valid logging configuration file.
 
-**Important:**  
+**Important:**
 The logging configuration must be stored in a **separate file** — do **not** place it inside your `wikiconfig.py`.
 
 If no configuration is provided, or if the provided configuration file cannot be loaded, Moin will fall back to a built-in default configuration, which logs to `stderr` at the `INFO` level.

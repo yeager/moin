@@ -1,6 +1,7 @@
 # Copyright: 2008 MoinMoin:BastianBlank
 # Copyright: 2010 MoinMoin:DmitryAndreev
 # Copyright: 2018 MoinMoin:RogerHaase - modified moinwiki_out.py for markdown
+# Copyright: 2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -9,19 +10,27 @@ MoinMoin - Markdown output converter.
 Convert an internal document tree into Markdown markup.
 """
 
-import urllib.request
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
+
+import re
 import urllib.parse
-import urllib.error
-
-from . import ElementException
-
-from moin.utils.tree import moin_page, xlink, xinclude, html
-from moin.utils.iri import Iri
 
 from emeraldtree import ElementTree as ET
 
-from . import default_registry
+from moin.converters._util import StyleAttrFilter
+from moin.converters.base import ConverterBase
+from moin.converters.html_out import Attributes
+from moin.utils.iri import Iri
 from moin.utils.mime import Type, type_moin_document
+from moin.utils.render import RenderContext
+from moin.utils.tree import moin_page, xlink, xinclude, html
+
+from . import default_registry, ElementException
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 
 class Markdown:
@@ -39,22 +48,12 @@ class Markdown:
     comment_close = " -->"
     verbatim_open = "    "  # * 3
     verbatim_close = "    "  # * 3
-    monospace = "`"
+    code = "`"
     strong = "**"
     emphasis = "*"
-    underline_open = "<u>"
-    underline_close = "</u>"
-    samp_open = "`"
-    samp_close = "`"
-    stroke_open = "<strike>"
-    stroke_close = "</strike>"
     table_marker = "|"
     p = "\n"
-    linebreak = "  "
-    larger_open = "<big>"
-    larger_close = "</big>"
-    smaller_open = "<small>"
-    smaller_close = "</small>"
+    linebreak = "<br />"
     object_open = "{{"
     object_close = "}}"
     definition_list_marker = ":  "
@@ -78,28 +77,39 @@ class Markdown:
         pass
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Convert application/x.moin.document to Markdown markup.
     """
 
-    namespaces = {moin_page.namespace: "moinpage", xinclude: "xinclude"}
+    namespaces = {moin_page.namespace: "moinpage", xinclude.namespace: "xinclude", xlink.namespace: "xlink"}
+
+    # elements with identical tagname in Moinpage and Markdown and no special handling
+    simple_inline_tags = {"del", "ins", "kbd", "s", "samp", "sub", "sup"}
 
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __init__(self):
+    def __init__(self, context: RenderContext, **kwargs: Any) -> None:
+        super().__init__(*kwargs)
+        self.status: list[str] = ["text"]
+        self.last_closed: str | None = None
+        self.list_item_labels: list[str] = [""]
+        self.list_item_label: str = ""
+        self.list_level = 0
+        self.footnotes: list[tuple[str, str]] = []  # tuple of (name, text)
+        self.footnote_number = 0  # incremented if a footnote name was not passed
+        self.style_attr_filter = StyleAttrFilter(context.allow_style_attributes)
+
+    def __call__(self, root: Any) -> Any:
+        self.status = ["text"]
+        self.last_closed = None
         self.list_item_labels = [""]
         self.list_item_label = ""
         self.list_level = 0
-        self.footnotes = []  # tuple of (name, text)
-        self.footnote_number = 0  # incremented if a footnote name was not passed
-
-    def __call__(self, root):
-        self.status = ["text"]
-        self.last_closed = None
-        self.list_item_label = []
+        self.footnotes.clear()
+        self.footnote_number = 0
         content = self.open(root)
         while "\n\n\n" in content:
             content = content.replace("\n\n\n", "\n\n")
@@ -111,6 +121,9 @@ class Converter:
             notes = "\n".join(notes)
             content += "\n\n" + notes + "\n"
         return content
+
+    def make_attributes(self, elem) -> Attributes:
+        return Attributes(elem, self.style_attr_filter)
 
     def open_children(self, elem, join_char=""):
         childrens_output = []
@@ -147,34 +160,44 @@ class Converter:
         """
         attr_list = []
         for key, val in elem.attrib.items():
-            if key.name not in ("data-lineno", "outline-level", "href", "item-label-generate", "baseline-shift"):
+            if key.name not in ("data-lineno", "outline-level", "href", "item-label-generate"):
                 attr_list.append(f'{key.name}="{val}"')
         if attr_list:
             return Markdown.attribute_open + " ".join(attr_list) + Markdown.attribute_close
         return ""
 
+    def html_inline_element(self, tagname, elem, attrib={}):
+        STRIP_NS_RE = re.compile(r"\{[^}]*\}")
+        attrs = self.make_attributes(elem).convert() | attrib
+        starttag = [tagname]
+        starttag += [f'{k}="{v}"' for (k, v) in attrs.items()]
+        starttag = " ".join(starttag)
+        starttag = STRIP_NS_RE.sub("", starttag)
+        return f"<{starttag}>{self.open_children(elem)}</{tagname}>"
+
     def open_moinpage(self, elem):
-        n = "open_moinpage_" + elem.tag.name.replace("-", "_")
-        f = getattr(self, n, None)
-        if f:
-            ret = f(elem)
+        tagname = elem.tag.name
+        if tagname in self.simple_inline_tags:
+            ret = self.html_inline_element(tagname, elem)
+            self.last_closed = tagname.replace("-", "_")
+            return ret
+        visitor_name = "open_moinpage_" + tagname.replace("-", "_")
+        visitor = getattr(self, visitor_name, None)
+        if visitor:
+            ret = visitor(elem)
             if elem.tag.name not in (
                 "separator",
                 "blockcode",
                 "code",
+                "literal",
                 "div",
-                "big",
-                "small",
-                "sup",
-                "sub",
                 "th",
                 "emphasis",
-                "s",
-                "ins",
                 "u",
                 "span",
                 "table",
                 "a",
+                "object",
             ):
                 attrib = self.attribute_list(elem)
                 if attrib:
@@ -186,7 +209,7 @@ class Converter:
                         ret += attrib + "\n"
                     else:
                         ret += attrib
-            self.last_closed = elem.tag.name.replace("-", "_")
+            self.last_closed = tagname.replace("-", "_")
             return ret
         return self.open_children(elem)
 
@@ -231,10 +254,7 @@ class Converter:
         return "\n" + "\n".join(indented) + "\n"
 
     def open_moinpage_code(self, elem):
-        ret = Markdown.monospace
-        ret += "".join(elem.itertext())
-        ret += Markdown.monospace
-        return ret
+        return f'{Markdown.code}{"".join(elem.itertext())}{Markdown.code}'
 
     def open_moinpage_div(self, elem):
         """
@@ -249,12 +269,19 @@ class Converter:
             text = elem[0][1].split("\n")
             return "\n" + "\n".join(["    " + x for x in text]) + "\n"
 
+        # TODO: write HTML block for "indirect" HTML tags
+        # tagname = elem.attrib.get(moin_page("html-tag"))
+        # if tagname:
+        #     return f"{self.html_block_element(tagname, elem)}"
+
         childrens_output = self.open_children(elem)
         return "\n\n" + childrens_output + "\n\n"
 
     def open_moinpage_emphasis(self, elem):
-        childrens_output = self.open_children(elem)
-        return f"{Markdown.emphasis}{childrens_output}{Markdown.emphasis}"
+        tagname = elem.attrib.get(moin_page("html-tag"))
+        if tagname:
+            return self.html_inline_element(tagname, elem)
+        return f"{Markdown.emphasis}{self.open_children(elem)}{Markdown.emphasis}"
 
     def open_moinpage_h(self, elem):
         level = elem.get(moin_page.outline_level, 1)
@@ -323,6 +350,10 @@ class Converter:
             child_out = "\n    ".join(child_out.split("\n"))
         return ret + child_out
 
+    def open_moinpage_literal(self, elem):
+        attrib = {html.class_: "monospaced"}
+        return self.html_inline_element("span", elem, attrib)
+
     def open_moinpage_note(self, elem):
         # used for moinwiki to markdown conversion; not used for broken markdown to markdown conversion
         class_ = elem.get(moin_page.note_class, "")
@@ -347,16 +378,32 @@ class Converter:
 
         Transcluded objects are expanded in output because Markdown does not support transclusions.
         """
-        href = elem.get(xlink.href, elem.get(xinclude.href, ""))
-        if isinstance(href, Iri):
-            href = str(href)
-            href = urllib.parse.unquote(href)
-            if href.startswith("/+get/+"):
-                href = href.split("/")[-1]
+        data_href = elem.get(html.data_href)
+        use_data_href = data_href is not None
+        href = data_href if use_data_href else elem.get(xinclude.href, elem.get(xlink.href, ""))
+        href_is_iri = isinstance(href, Iri)
+        if href_is_iri:
+            href = urllib.parse.unquote(str(href))
+        internal_data_href = False
+        if use_data_href:
+            # Expanded transclusions point xlink:href at a revisioned +get URL.
+            # data-href retains the source item name needed for editable Markdown.
+            href = urllib.parse.unquote(str(href))
+            parsed_href = urllib.parse.urlsplit(href)
+            internal_data_href = not parsed_href.scheme and not parsed_href.netloc
+            if internal_data_href:
+                href = parsed_href.path.lstrip("/")
+        elif href.startswith("/+get/+"):
+            revision, _, item_name = href[len("/+get/+") :].partition("/")
+            if revision:
+                # Strip the +get revision prefix while preserving the full item name
+                href = item_name
         href = href.split("wiki.local:")[-1]
         if len(elem) and isinstance(elem[0], str):
             # alt text for objects is enclosed within <object...>...</object>
-            alt = elem[0]
+            # Expanded audio/video objects contain browser fallback text rather
+            # than a useful Markdown label. Use the source filename instead.
+            alt = href.rsplit("/", 1)[-1] if internal_data_href else elem[0]
         else:
             alt = elem.attrib.get(html.alt, "")
         title = elem.attrib.get(html.title_, "")
@@ -424,42 +471,25 @@ class Converter:
         childrens_output = self.open_children(elem)
         return f"{ret}{childrens_output}"
 
-    def open_moinpage_samp(self, elem):
-        # text {{{more text}}} end
-        ret = Markdown.samp_open
-        ret += "".join(elem.itertext())
-        ret += Markdown.samp_close
-        return ret
+    def open_moinpage_quote(self, elem):
+        # inline quote
+        return self.html_inline_element("q", elem)
 
     def open_moinpage_separator(self, elem):
         return "\n----\n"
 
     def open_moinpage_span(self, elem):
-        font_size = elem.get(moin_page.font_size, "")
-        baseline_shift = elem.get(moin_page.baseline_shift, "")
-        if font_size:
-            return "{}{}{}".format(
-                Markdown.larger_open if font_size == "120%" else Markdown.smaller_open,
-                self.open_children(elem),
-                Markdown.larger_close if font_size == "120%" else Markdown.smaller_close,
-            )
-        if baseline_shift == "super":
-            return "<sup>{}</sup>".format("".join(elem.itertext()))
-        if baseline_shift == "sub":
-            return "<sub>{}</sub>".format("".join(elem.itertext()))
-        return "".join(self.open_children(elem))
+        tagname = elem.attrib.get(moin_page("html-tag"))
+        if tagname:
+            return self.html_inline_element(tagname, elem)
+        if self.make_attributes(elem).convert():
+            # use <span> to represent attributes
+            return self.html_inline_element("span", elem)
+        return self.open_children(elem)
 
-    def open_moinpage_del(self, elem):  # stroke or strike-through
-        return Markdown.stroke_open + self.open_children(elem) + Markdown.stroke_close
-
-    def open_moinpage_s(self, elem):  # s is used for stroke or strike by html_in
-        return self.open_moinpage_del(elem)
-
-    def open_moinpage_ins(self, elem):  # underline
-        return Markdown.underline_open + self.open_children(elem) + Markdown.underline_close
-
-    def open_moinpage_u(self, elem):  # underline via html_in
-        return self.open_moinpage_ins(elem)
+    def open_moinpage_u(self, elem):  # annotated text
+        tagname = elem.attrib.get(moin_page("html-tag")) or "u"
+        return self.html_inline_element(tagname, elem)
 
     def open_moinpage_strong(self, elem):
         return f"{Markdown.strong}{self.open_children(elem)}{Markdown.strong}"
@@ -482,19 +512,30 @@ class Converter:
 
     def open_moinpage_table_header(self, elem):
         # used for reST to moinwiki conversion, maybe others that generate table head
-        separator = []
+        separators = []
         for th in elem[0]:
-            if th.attrib.get(moin_page.style, None) == "text-align: center;":
-                separator.append(":----:")
-            elif th.attrib.get(moin_page.style, None) == "text-align: left;":
-                separator.append(":-----")
-            elif th.attrib.get(moin_page.style, None) == "text-align: right;":
-                separator.append("-----:")
-            else:
-                separator.append("------")
-        separator = Markdown.table_marker.join(separator)
+            separator = "------"
+            # handle alignment using inline style
+            if style := th.attrib.get(moin_page.style, None):
+                if style == "text-align: center;":
+                    separator = ":----:"
+                elif style == "text-align: left;":
+                    separator = ":-----"
+                elif style == "text-align: right;":
+                    separator = "-----:"
+            # handle alignment using CSS class
+            elif class_ := th.attrib.get(moin_page.class_, None):
+                css_classes = class_.split(" ")
+                if "center" in css_classes:
+                    separator = ":----:"
+                elif "left" in css_classes:
+                    separator = ":-----"
+                elif "right" in css_classes:
+                    separator = "-----:"
+            separators.append(separator)
+        hdr_separator = Markdown.table_marker.join(separators)
         ret = self.open_children(elem)
-        ret = ret + "{0}{1}{0}\n".format(Markdown.table_marker, separator)
+        ret = ret + "{0}{1}{0}\n".format(Markdown.table_marker, hdr_separator)
         return ret
 
     def open_moinpage_table_body(self, elem):

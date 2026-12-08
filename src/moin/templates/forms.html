@@ -12,7 +12,7 @@ See utils.html for more macros.
     {%- if field.errors %}
         <div>
             {%- for error in field.errors %}
-                <p><span class="moin-error">{{ error }}</span></p>
+                <span class="moin-error">{{ error }}</span>
             {% endfor %}
         </div>
     {% endif %}
@@ -59,20 +59,16 @@ See utils.html for more macros.
 {%- endmacro %}
 
 {% macro raw_input(field, type=none) %}
-    {{ gen.input(field, type=type or field.properties.widget, class=field.properties.class_ or '', **kwargs) }}
+    {{ gen.input(field, type=type or field.properties.widget, class=field.properties.class_ or '', **kwargs ) }}
 {%- endmacro %}
 
 {% macro annotated_input(field, type=none) %}
     {%- set type = type or field.properties.widget %}
     <dt>
-        {%- if type == 'checkbox' %}
-            {{ _checkbox_label(field) }}
-        {%- else %}
-            {{ gen.label(field) }}
-        {% endif %}
+        {{ gen.label(field) }}
     </dt>
     <dd>
-        {{ raw_input(field, type) }}
+        {{ raw_input(field, type, **kwargs) }}
         {{ render_errors(field) }}
         {#- TODO make the helper more explicit and look better #}
         {%- if field.properties.helper %}
@@ -91,33 +87,6 @@ See utils.html for more macros.
     </dd>
 {%- endmacro %}
 
-{% macro _valued_label(field, value, contents=none) %}
-    {#-
-        XXX Patch <label>'s `for` attribute with value when element referred to is checkbox or radio.
-        See: https://bitbucket.org/jek/flatland/issue/9
-    #}
-    {{ gen.label(field, for='f_{0}_{1}'.format(field.flattened_name(), value.replace(' ', '')), contents=contents, **kwargs) }}
-{%- endmacro %}
-
-{% macro _checkbox_label(field) %}
-    {{ _valued_label(field, '1', **kwargs) }}
-{%- endmacro %}
-
-{% macro _radio_label(field, value) %}
-    {{ _valued_label(field, value, value, **kwargs) }}
-{%- endmacro %}
-
-{% macro inline_checkbox(field) %}
-    {{ raw_input(field, 'checkbox') }}
-    {{ _checkbox_label(field, class='moin-inline-label') }}
-    {{ render_errors(field) }}
-    {%- if field.properties.helper is defined %}
-        <span class="helper-text">
-            {{ field.properties.helper }}
-        </span>
-    {% endif %}
-{%- endmacro %}
-
 {% macro any_integer(field) %}
     {{ annotated_input(field, 'text') }}
 {%- endmacro %}
@@ -129,7 +98,7 @@ See utils.html for more macros.
     <dd>
         {%- for i in range(field.properties.lower, field.properties.upper+1) %}
             {{ gen.input(field, type='radio', value=i|string) }}
-            {{ _radio_label(field, value=i|string, class='moin-inline-label') }}
+            {{ gen.label(field, value=i|string, contents=i|string, class='moin-inline-label') }}
         {%- endfor %}
     </dd>
 {%- endmacro %}
@@ -141,7 +110,7 @@ See utils.html for more macros.
     <dd class="moin-radio">
         {%- for id, theme in (field.properties.choices) %}
             {{ gen.input(field, type='radio', value=id) -}}
-            {{- _valued_label(field, value=id, contents=theme, class='moin-inline-label') }}
+            {{ gen.label(field, value=id, contents=theme, class='moin-inline-label') }}
             {%- if not loop.last -%}<br>{% endif -%}
         {%- endfor %}
     </dd>
@@ -180,7 +149,7 @@ See utils.html for more macros.
     {%- for value, label, description in field.member_schema.properties['choice_specs'] %}
         <li>
             {{ raw_input(field, 'checkbox', value=value) }}
-            {{ _valued_label(field, value, label or value, class='moin-inline-label') }}
+            {{ gen.label(field, value=value, contents=label or value) }}
             {%- if description %}
                 <span class="helper-text">
                     {{ description }}
@@ -215,19 +184,16 @@ See utils.html for more macros.
     </dd>
 {%- endmacro %}
 
- {% macro render_file_uploader(submit_url) %} {# pages that use this macro must also use file_uploader_scripts macro below #}
+{# pages that use this macro must also use file_uploader_scripts macro below #}
+{% macro render_file_uploader(submit_url, form_name) %}
     <div id="jfu-file_upload">
-        <input id="jfu-fileupload" type="file" name="file_storage" data-url={{ submit_url }} multiple>
-        <div id="jfu-progress">
+        <input id="jfu-fileupload" type="file" name="file_storage" data-url={{ submit_url }} form="{{ form_name }}">
+        <button class="moin-button" id="upload-file-btn" form="{{ form_name }}">{{ _("Upload") }}</button>
+        <div id="jfu-progress" class="hidden">
             <p class="jfu-bar"></p>
-         </div>
-     </div>
- {%- endmacro %}
-
- {% macro file_uploader_scripts() %}
-    <script src="{{ url_for('serve.files', name='jquery_file_upload', filename='js/vendor/jquery.ui.widget.js') }}"></script>
-    <script src="{{ url_for('serve.files', name='jquery_file_upload', filename='js/jquery.fileupload.js') }}"></script>
- {%- endmacro %}
+        </div>
+    </div>
+{%- endmacro %}
 
 {#- Show a list of names that will be affected by a recursive action; delete, destroy, rename #}
 {%- macro list_subitems(subitem_names, action) %}

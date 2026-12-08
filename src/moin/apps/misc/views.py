@@ -8,19 +8,20 @@ MoinMoin - Miscellaneous views
 Miscellaneous views that do not fit into another category.
 """
 
+from __future__ import annotations
+
 import time
 
-from flask import Response
-from flask import current_app as app
-from flask import g as flaskg
+from flask import Blueprint, Response
 
 from whoosh.query import Term, Or, And
 
-from moin.apps.misc import misc
-
+from moin import current_app, flaskg
 from moin.constants.keys import MTIME, NAME_EXACT, NAMESPACE, NAME
 from moin.themes import render_template
-from moin.utils.interwiki import CompositeName
+from moin.utils.names import CompositeName
+
+misc = Blueprint("misc", __name__, template_folder="templates")
 
 
 @misc.route("/sitemap")
@@ -37,8 +38,8 @@ def sitemap():
     # get names for root urls
     root_fqnames = []
     root_mapping = [
-        (namespace, app.cfg.root_mapping.get(namespace, app.cfg.default_root))
-        for namespace, _ in app.cfg.namespace_mapping
+        (namespace, current_app.cfg.root_mapping.get(namespace, current_app.cfg.default_root))
+        for namespace, _ in current_app.cfg.namespace_mapping
     ]
     query = Or([And([Term(NAME_EXACT, root), Term(NAMESPACE, namespace)]) for namespace, root in root_mapping])
     for rev in flaskg.storage.search(q=query):
@@ -70,7 +71,7 @@ def urls_names():
 
     This view generates a list of item URLs and item names so that other wikis
     can implement SisterWiki functionality easily.
-    See http://meatballwiki.org/wiki/SisterSitesImplementationGuide
+    See https://meatballwiki.org/wiki/SisterSitesImplementationGuide
     """
     # TODO: We currently also get deleted items; fix this.
     fq_names = []

@@ -16,16 +16,20 @@ While moin.storage handles backend storage of items, this module focuses on high
 Each class in this module corresponds to an item type.
 """
 
-from time import time, strftime
-import json
-from io import BytesIO
-from collections import namedtuple
-from operator import attrgetter
-import re
-import difflib
+from __future__ import annotations
 
-from flask import current_app as app
-from flask import g as flaskg
+from typing import Any, Callable, Iterable, NamedTuple, Type, TYPE_CHECKING, TypeAlias, TypeVar
+from typing_extensions import override
+
+import difflib
+import json
+import re
+
+from dataclasses import asdict, dataclass, field
+from io import BytesIO, IOBase
+from time import time, strftime
+from operator import attrgetter
+
 from flask import request, Response, redirect, abort, url_for, flash
 
 from flatland import Form
@@ -33,21 +37,14 @@ from flatland.validation import Validator
 
 from markupsafe import Markup
 
-from whoosh.query import Term, Prefix, And, Or, Not
+from urllib.parse import unquote
 
-from moin.constants.contenttypes import CONTENTTYPES_HELP_DOCS
-from moin.constants.misc import LOCKED, LOCK
-from moin.signalling import item_modified
-from moin.storage.middleware.protecting import AccessDenied
-from moin.i18n import _, L_
-from moin.themes import render_template
-from moin.utils import rev_navigation, close_file, show_time
-from moin.utils.edit_locking import Edit_Utils
-from moin.utils.interwiki import url_for_item, split_fqname, CompositeName
-from moin.utils.registry import RegistryBase
-from moin.utils.diff_html import diff as html_diff
-from moin.utils import diff3
-from moin.forms import RequiredText, OptionalText, Tags, Names, validate_name, NameNotValidError, OptionalMultilineText
+from whoosh.query import Term, Prefix, And, Or, Not, NullQuery
+
+from moin import current_app, flaskg, log
+from moin.constants.chartypes import CHARS_UPPER, CHARS_LOWER
+from moin.constants.contenttypes import CONTENTTYPES_HELP_DOCS, CONTENTTYPE_NONEXISTENT, CONTENTTYPE_VARIABLES
+from moin.constants.itemtypes import ITEMTYPE_NONEXISTENT, ITEMTYPE_USERPROFILE, ITEMTYPE_DEFAULT
 from moin.constants.keys import (
     ACL,
     NAME,
@@ -90,23 +87,58 @@ from moin.constants.keys import (
     LANGUAGE,
     SUMMARY,
 )
-from moin.constants.chartypes import CHARS_UPPER, CHARS_LOWER
+from moin.constants.misc import LOCKED, LOCK
 from moin.constants.namespaces import NAMESPACE_ALL, NAMESPACE_USERPROFILES
-from moin.constants.contenttypes import CONTENTTYPE_NONEXISTENT, CONTENTTYPE_VARIABLES
-from moin.constants.itemtypes import ITEMTYPE_NONEXISTENT, ITEMTYPE_USERPROFILE, ITEMTYPE_DEFAULT, ITEMTYPE_TICKET
-from moin.utils.notifications import DESTROY_REV, DESTROY_ALL
+from moin.forms import RequiredText, OptionalText, Tags, Names, validate_name, NameNotValidError, OptionalMultilineText
+from moin.i18n import _, L_
 from moin.mail.sendmail import encodeSpamSafeEmail
+from moin.signalling import item_modified
+from moin.storage.middleware.exceptions import AccessDenied
+from moin.themes import render_template
+from moin.utils import close_file, diff3, rev_navigation, contain_identical_values, show_time, split_string
+from moin.utils.diff_html import diff as html_diff
+from moin.utils.edit_locking import Edit_Utils
+from moin.utils.interwiki import url_for_item
+from moin.utils.markup import safe_markup
+from moin.utils.names import CompositeName, split_fqname
+from moin.utils.notifications import DESTROY_REV, DESTROY_ALL
+from moin.utils.pysupport import load_package_modules
+from moin.utils.registry import RegistryBase
+from moin.utils.render import RenderContext
 
 from .content import content_registry, Content, NonExistentContent, Draw, Text
-from ..utils.pysupport import load_package_modules
 
-from moin import log
+if TYPE_CHECKING:
+    from flask_babel import LazyString
+    from flatland import Element
+    from moin.storage.middleware.protecting import ProtectedItem, ProtectedRevision
+    from moin.storage.types import MetaData
+    from typing_extensions import Self
+    from werkzeug.wrappers import Response as ResponseBase
+    from whoosh.query import Query
 
 logging = log.getLogger(__name__)
 
+PreviewDiffItem: TypeAlias = tuple[int, Markup, int, Markup]
 
 COLS = 80
 ROWS_META = 10
+
+
+@dataclass
+class ItemDeletionResult:
+
+    messages: list[str] = field(default_factory=list)
+    itemnames: list[str] = field(default_factory=list)
+
+    def __iadd__(self, other: ItemDeletionResult) -> ItemDeletionResult:
+        assert other is not self
+        self.itemnames += other.itemnames
+        self.messages += other.messages
+        return self
+
+    def as_dict(self) -> dict[str, list[str]]:
+        return asdict(self)
 
 
 def find_matches(fq_name, s_re=None, e_re=None):
@@ -172,14 +204,21 @@ def wiki_matches(fq_name, fq_names, start_re=None, end_re=None):
     match = start_re.match(item_name)
     if match:
         start = match.group(1)
-    else:
+    elif words:
         start = words[0]
+    else:
+        # item_name is empty or whitespace-only (e.g. a namespace root with
+        # no item name, such as /+similar_names/help-common) -- nothing to
+        # extract a first word from.
+        start = item_name
 
     match = end_re.search(item_name)
     if match:
         end = match.group(1)
-    else:
+    elif words:
         end = words[-1]
+    else:
+        end = item_name
 
     matches = {}
     subitem = item_name + "/"
@@ -249,7 +288,7 @@ def _verify_parents(self, new_name, namespace, old_name=""):
             )
 
 
-def str_to_dict(data):
+def str_to_dict(data: str) -> dict[str, str]:
     """
     Convert wikidicts from multi-line input form:
         'First=first item\ntext with spaces=second item\nEmpty string=\nLast=last item\n',
@@ -276,7 +315,7 @@ def str_to_dict(data):
             )
             key_val = key_val.strip()
         if not key_val:
-            flash(L_("Empty line in Wiki Dict discarded."), "info")
+            flash(_("Empty line in Wiki Dict discarded."), "info")
             continue  #
         kv = key_val.split("=")
         if not len(kv) == 2:
@@ -301,51 +340,61 @@ def str_to_dict(data):
     return new_dict
 
 
-def dict_to_str(dic):
+def dict_to_str(dic: dict[str, str]) -> str:
     """
     convert dict:
         {'First': 'first item', 'text with spaces': 'second item', 'Empty string': '', 'Last': 'last item'}
     to str:
         'First=first item\ntext with spaces=second item\nEmpty string=\nLast=last item\n'
     """
-    new_str = []
+    lines = []
     for k, v in dic.items():
-        new_str.append(k + "=" + v)
-    new_str = "\r\n".join(new_str)
-    return new_str
+        lines.append(k + "=" + v)
+    return "\r\n".join(lines)
 
 
-class RegistryItem(RegistryBase):
-    class Entry(namedtuple("Entry", "factory itemtype display_name description order")):
-        def __call__(self, itemtype, *args, **kw):
+class RegistryItem(RegistryBase["Item"]):
+
+    class Entry(NamedTuple):
+        factory: Callable[..., Item | None]
+        itemtype: str
+        display_name: str | LazyString
+        description: str | LazyString
+        order: int
+
+        def __call__(self, itemtype: str, *args: Any, **kwargs: Any) -> Item | None:
             if self.itemtype == itemtype:
-                return self.factory(*args, **kw)
+                return self.factory(*args, **kwargs)
+            return None
 
-        def __lt__(self, other):
+        def __lt__(self, other: Any):
             if isinstance(other, self.__class__):
                 return self.itemtype < other.itemtype
             return NotImplemented
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
-        self.shown_entries = []
+        self.shown_entries: list[RegistryItem.Entry] = []
 
-    def register(self, e, shown):
+    def register(self, entry: Entry, shown: bool) -> None:
         """
         Register a factory
 
         :param factory: Factory to register. Callable, must return an object.
         """
         if shown:
-            self.shown_entries.append(e)
+            self.shown_entries.append(entry)
             self.shown_entries.sort(key=attrgetter("order"))
-        return self._register(e)
+        self._register(entry)
 
 
 item_registry = RegistryItem()
 
 
-def register(cls):
+ItemClass = TypeVar("ItemClass", bound="Item")
+
+
+def register(cls: Type[ItemClass]) -> Type[ItemClass]:
     item_registry.register(
         RegistryItem.Entry(cls._factory, cls.itemtype, cls.display_name, cls.description, cls.order), cls.shown
     )
@@ -385,7 +434,13 @@ class DummyItem:
         return True
 
 
-def get_storage_revision(fqname, itemtype=None, contenttype=None, rev_id=CURRENT, item=None):
+def get_storage_revision(
+    fqname: CompositeName,
+    itemtype: str | None = None,
+    contenttype: str | None = None,
+    rev_id: str = CURRENT,
+    item: ProtectedItem | None = None,
+) -> ProtectedRevision:
     """
     Get a storage Revision.
 
@@ -412,6 +467,7 @@ def get_storage_revision(fqname, itemtype=None, contenttype=None, rev_id=CURRENT
         else:
             if item.fqname:
                 fqname = item.fqname
+
     if not item:  # except NoSuchItemError:
         logging.debug(f"No such item: {fqname!r}")
         item = DummyItem(fqname)
@@ -430,6 +486,7 @@ def get_storage_revision(fqname, itemtype=None, contenttype=None, rev_id=CURRENT
                 rev = DummyRev(item, itemtype, contenttype)
                 logging.debug(f"Item {fqname!r}, created dummy revision with contenttype {contenttype!r}")
         logging.debug(f"Got item {fqname!r}, revision: {rev_id!r}")
+
     return rev
 
 
@@ -447,7 +504,7 @@ class CreateItemForm(BaseChangeForm):
     target = RequiredText.using(label=L_("Target")).with_properties(autofocus=True)
 
 
-def acl_validate(acl_string):
+def acl_validate(acl_string: str | Element | None) -> bool:
     """
     Validate ACL strings, allowing special values 'None' and 'Empty'.
 
@@ -458,14 +515,12 @@ def acl_validate(acl_string):
     acls = str(acl_string)
     if acls in ("None", "Empty", ""):  # '' is not possible if field is required on form
         return True
-    acls = acls.split()
-    for acl in acls:
+    for acl in acls.split():
         acl_rules = acl.split(":")
         if len(acl_rules) == 2:
             who, rights = acl_rules
             if rights:
-                rights = rights.split(",")
-                for right in rights:
+                for right in rights.split(","):
                     if right not in all_rights:
                         return False
         else:
@@ -478,13 +533,14 @@ class ACLValidator(Validator):
     Meta Validator - currently used for validating ACLs only
     """
 
-    acl_fail_msg = L_("The ACL string is invalid.")
+    acl_fail_msg = L_("The ACL string is invalid: {acl}")
 
-    def validate(self, element, state):
-        if acl_validate(element) is True:
-            return True
-        flash(L_("The ACL string is invalid."), "error")
-        return element, state, "acl_fail_msg"
+    def validate(self, element: Element, state: Any) -> bool:
+        if not acl_validate(element):
+            message = self.acl_fail_msg.format(acl=element.value)
+            flash(message, "error")
+            return self.note_error(element, state, message)
+        return True
 
 
 class DictValidator(Validator):
@@ -494,7 +550,8 @@ class DictValidator(Validator):
 
     msg = L_("The Wiki Dict is invalid. The format is 'key=value', one per line, no commas.")
 
-    def validate(self, element, state):
+    @override
+    def validate(self, element: Element, state: Any) -> bool:
         meta = state["meta"]
         if WIKIDICT in meta:
             for key, val in meta[WIKIDICT].items():
@@ -513,7 +570,8 @@ class GroupValidator(Validator):
 
     group_fail_msg = L_("The User Group list is invalid.")
 
-    def validate(self, element, state):
+    @override
+    def validate(self, element: Element, state: Any) -> bool:
         no_dups = set()
         meta = state["meta"]
         if USERGROUP in meta:
@@ -590,12 +648,15 @@ class BaseModifyForm(BaseChangeForm):
 UNKNOWN_ITEM_GROUP = "Unknown Items"
 
 
-def _build_contenttype_query(groups):
+def _build_contenttype_query(groups: list[str]) -> Query:
     """
     Build a Whoosh query from a list of contenttype groups.
     """
     queries = []
     for g in groups:
+        # skip invalid group values (e.g. None) instead of raising KeyError
+        if g not in content_registry.groups:
+            continue
         for e in content_registry.groups[g]:
             ct_unicode = str(e.content_type)
             queries.append(Term(CONTENTTYPE, ct_unicode))
@@ -603,12 +664,20 @@ def _build_contenttype_query(groups):
     return Or(queries)
 
 
-IndexEntry = namedtuple("IndexEntry", "relname fullname meta")
+class IndexEntry(NamedTuple):
+    relname: str
+    fullname: CompositeName
+    meta: MetaData
 
-MixedIndexEntry = namedtuple("MixedIndexEntry", "relname fullname meta hassubitems")
+
+class MixedIndexEntry(NamedTuple):
+    relname: str
+    fullname: CompositeName
+    meta: MetaData
+    hassubitems: bool
 
 
-def get_itemtype_specific_tags(itemtype):
+def get_itemtype_specific_tags(itemtype: str) -> set[str]:
     """
     Returns the tags of a specific itemtype
     """
@@ -639,8 +708,16 @@ class FieldNotUniqueError(ValueError):
     """
 
 
+class UnsupportedItemType(ValueError):
+    """
+    Moin does not support the requested item type.
+    """
+
+
 class Item:
-    """Highlevel (not storage) Item, wraps around a storage Revision"""
+    """
+    Highlevel (not storage) Item, wraps around a storage Revision
+    """
 
     # placeholder values for registry entry properties
     itemtype = ""
@@ -650,11 +727,18 @@ class Item:
     order = 0
 
     @classmethod
-    def _factory(cls, *args, **kw):
-        return cls(*args, **kw)
+    def _factory(cls, *args: Any, **kwargs: Any) -> Self:
+        return cls(*args, **kwargs)
 
-    @classmethod
-    def create(cls, name="", itemtype=None, contenttype=None, rev_id=CURRENT, item=None):
+    @staticmethod
+    def create(
+        name: str = "",
+        *,
+        itemtype: str | None = None,
+        contenttype: str | None = None,
+        rev_id: str = CURRENT,
+        storage_item: ProtectedItem | None = None,
+    ) -> Item:
         """
         Create a highlevel Item by looking up :name or directly wrapping
         :item and extract the Revision designated by :rev_id revision.
@@ -676,7 +760,7 @@ class Item:
         if fqname.field not in UFIELDS:  # Need a unique key to extract stored item.
             raise FieldNotUniqueError(f"field {fqname.field} is not in UFIELDS")
 
-        rev = get_storage_revision(fqname, itemtype, contenttype, rev_id, item)
+        rev = get_storage_revision(fqname, itemtype, contenttype, rev_id, storage_item)
         contenttype = rev.meta.get(CONTENTTYPE) or contenttype
         logging.debug(f"Item {name!r}, got contenttype {contenttype!r} from revision meta")
         # logging.debug("Item %r, rev meta dict: %r" % (name, dict(rev.meta)))
@@ -687,14 +771,20 @@ class Item:
 
         itemtype = rev.meta.get(ITEMTYPE) or itemtype or ITEMTYPE_DEFAULT
         logging.debug(f"Item {name!r}, got itemtype {itemtype!r} from revision meta")
+        if itemtype == "ticket":
+            # wiki has old ticket item, for compatibility only
+            itemtype = ITEMTYPE_DEFAULT
 
-        item = item_registry.get(itemtype, fqname, rev=rev, content=content)
+        try:
+            item = item_registry.get(itemtype, fqname, rev=rev, content=content)
+        except LookupError:
+            raise UnsupportedItemType(f"{itemtype}")
+
         logging.debug(f"Item class {item.__class__!r} handles {itemtype!r}")
-
         content.item = item
         return item
 
-    def __init__(self, fqname, rev=None, content=None):
+    def __init__(self, fqname, rev: ProtectedRevision, content: Content | None = None):
         self.fqname = fqname
         self.rev = rev
         self.content = content
@@ -705,7 +795,7 @@ class Item:
     meta = property(fget=get_meta)
 
     @property
-    def name(self):
+    def name(self) -> str:
         """
         returns the first name from the list of names.
         """
@@ -715,7 +805,7 @@ class Item:
             return ""
 
     @property
-    def names(self):
+    def names(self) -> list[str]:
         """
         returns a list of 0..n names of the item
         If we are dealing with a specific name (e.g field being NAME_EXACT),
@@ -734,7 +824,7 @@ class Item:
 
     # XXX Backward compatibility, remove soon
     @property
-    def contenttype(self):
+    def contenttype(self) -> str | None:
         return self.content.contenttype if self.content else None
 
     def _meta_info(self):
@@ -790,34 +880,27 @@ class Item:
             meta[PARENTID] = revid
         return meta
 
-    def _rename(self, names, comment, action, delete=False, do_subitems=True, ajax=False):
+    def _rename(
+        self, names: list[str], comment: str, action: str, delete: bool = False, do_subitems: bool = True
+    ) -> ItemDeletionResult:
         """
         Process Delete and Rename actions.
 
         Delete removes all alias names, and at users option (do_subitems=True) all subitems of all aliases.
         Rename changes subitem names only when the parent name is removed/changed.
         """
-        messages = []
-        subitem_names = []
+        assert self.content
+        result = ItemDeletionResult()
         self._save(self.meta, self.content.data, names=names, action=action, comment=comment, delete=delete)
         old_name = self.names if len(self.names) > 1 else self.names[0]
         new_name = names if len(names) > 1 else names[0]
         if delete:
-            if ajax:
-                messages.append(L_('The item "{name}" was deleted.').format(name=old_name))
-            else:
-                flash(L_('The item "{name}" was deleted.').format(name=old_name), "info")
+            result.messages.append(L_('The item "{name}" was deleted.').format(name=old_name))
         else:
             # rename
-            if ajax:
-                messages.append(
-                    L_('The item "{name}" was renamed to "{new_name}".').format(name=old_name, new_name=new_name)
-                )
-            else:
-                flash(
-                    L_('The item "{name}" was renamed to "{new_name}".').format(name=old_name, new_name=new_name),
-                    "info",
-                )
+            result.messages.append(
+                L_('The item "{name}" was renamed to "{new_name}".').format(name=old_name, new_name=new_name)
+            )
         removed_names = set(self.meta[NAME]) - set(names)
         removed_names = tuple(x + "/" for x in removed_names)
         if removed_names or delete:
@@ -832,12 +915,9 @@ class Item:
                     item._save(
                         item.meta, item.content.data, names=child_newname, action=action, comment=comment, delete=delete
                     )
-                    if ajax:
-                        messages.append(L_('The subitem "{name}" was deleted.').format(name=old_name))
-                    else:
-                        flash(L_('The item "{name}" was deleted.').format(name=old_name), "info")
+                    result.messages.append(L_('The subitem "{name}" was deleted.').format(name=old_name))
                     close_file(item.rev.data)
-                    subitem_names += [x.fullname for x in child.meta.revision.fqnames]
+                    result.itemnames += [x.fullname for x in child.meta.revision.fqnames]
                 else:  # rename
                     working_name = child.meta[NAME][:]
                     for child_oldname in child.meta[NAME]:
@@ -857,16 +937,15 @@ class Item:
                                     delete=delete,
                                 )
                                 new_name = working_name if len(working_name) > 1 else working_name[0]
-                                flash(
+                                result.messages.append(
                                     L_('The item "{name}" was renamed to "{new_name}".').format(
                                         name=old_name, new_name=new_name
-                                    ),
-                                    "info",
+                                    )
                                 )
                                 close_file(item.rev.data)
-        return messages, subitem_names
+        return result
 
-    def rename(self, names, comment=""):
+    def rename(self, names: str | list[str], comment: str = "") -> None:
         """
         rename this item to item <names> (replace current names by names in the NAME list)
         """
@@ -887,22 +966,34 @@ class Item:
                 _verify_parents(self, name, self.fqname.namespace, old_name=self.fqname.value)
         self._rename(names, comment, action=ACTION_RENAME)
 
-    def delete(self, comment="", do_subitems=True, ajax=False):
+    def delete(self, comment: str = "", do_subitems: bool = True) -> ItemDeletionResult:
         """
         delete this item
         """
-        item_modified.send(app, fqname=self.fqname, action=ACTION_TRASH, data=self.rev.data, meta=self.meta)
-        ret = self._rename(self.names, comment, action=ACTION_TRASH, delete=True, do_subitems=do_subitems, ajax=ajax)
-        return ret
+        item_modified.send(current_app, fqname=self.fqname, action=ACTION_TRASH, data=self.rev.data, meta=self.meta)
+        return self._rename(self.names, comment, action=ACTION_TRASH, delete=True, do_subitems=do_subitems)
 
-    def revert(self, comment=""):
+    def revert(self, comment: str = "") -> tuple[str, int] | None:
+        assert self.content
+
         meta = dict(self.meta)
         meta[TRASH] = False
         if not self.meta[NAME]:
             meta[NAME] = meta[NAME_OLD]
-        return self._save(meta, self.content.data, names=meta[NAME], action=ACTION_REVERT, comment=comment)
 
-    def destroy(self, comment="", destroy_item=False, subitem_names=[], ajax=False):
+        result = self._save(meta, self.content.data, names=meta[NAME], action=ACTION_REVERT, comment=comment)
+
+        # remove a possibly existing draft document stored before
+        try:
+            edit_utils = Edit_Utils(self)
+            edit_utils.delete_draft()
+            edit_utils.cursor_close()
+        except Exception as err:
+            logging.error(f"caught exception in deleting draft: {err}")
+
+        return result
+
+    def destroy(self, comment: str = "", destroy_item: bool = False, subitem_names: list = []) -> ItemDeletionResult:
         """
         If destroy_item is false destroy current revision; else destroy current item and
         any items passed in subitem_names.
@@ -911,10 +1002,10 @@ class Item:
 
         Return a list of messages and a list of destroyed names and alias names.
         """
-        messages = []
-        destroyed_names = self.names
+        result = ItemDeletionResult()
+        result.itemnames += self.names
         action = DESTROY_ALL if destroy_item else DESTROY_REV
-        item_modified.send(app, fqname=self.fqname, action=action, data=self.rev.data, meta=self.meta)
+        item_modified.send(current_app, fqname=self.fqname, action=action, data=self.rev.data, meta=self.meta)
         close_file(self.rev.data)
         if self.names:
             old_name = self.names if len(self.names) > 1 else self.names[0]
@@ -923,10 +1014,7 @@ class Item:
         if destroy_item:
             # destroy complete item with all revisions, metadata, etc.
             self.rev.item.destroy_all_revisions()
-            if ajax:
-                messages.append(L_('The item "{name}" was destroyed.').format(name=old_name))
-            else:
-                flash(L_('The item "{name}" was destroyed.').format(name=old_name), "info")
+            result.messages.append(L_('The item "{name}" was destroyed.').format(name=old_name))
             # destroy all subitems
             for subitem_name in subitem_names:
                 first_name = subitem_name[0] if isinstance(subitem_name, list) else subitem_name
@@ -935,37 +1023,30 @@ class Item:
                 old_name = subitem_name if len(subitem_name) > 1 else subitem_name[0]
                 if flaskg.user.may.destroy(item.fqname):
                     item.rev.item.destroy_all_revisions()
-                    if ajax:
-                        messages.append(L_('The subitem "{name}" was destroyed.').format(name=old_name))
-                    else:
-                        flash(L_('The item "{name}" was destroyed.').format(name=old_name), "info")
-                    destroyed_names += item.names
+                    result.messages.append(L_('The subitem "{name}" was destroyed.').format(name=old_name))
+                    result.itemnames += item.names
                 else:
-                    if ajax:
-                        messages.append(
-                            L_('Error: The subitem "{name}" was not destroyed, permission denied.').format(
-                                name=old_name
-                            )
-                        )
-                    else:
-                        flash(
-                            L_('Error: The subitem "{name}" was not destroyed, permission denied.').format(
-                                name=old_name
-                            ),
-                            "info",
-                        )
+                    result.messages.append(
+                        L_('Error: The subitem "{name}" was not destroyed, permission denied.').format(name=old_name)
+                    )
         else:
             # just destroy this revision
             self.rev.item.destroy_revision(self.rev.revid)
-            flash(
+            result.messages.append(
                 L_('Rev Number {rev_number} of the item "{name}" was destroyed.').format(
                     rev_number=self.meta[REV_NUMBER], name=old_name
-                ),
-                "info",
+                )
             )
-        return messages, destroyed_names
+        return result
 
-    def modify(self, meta, data, comment="", contenttype_guessed=None, **update_meta):
+    def modify(
+        self,
+        meta: dict[str, Any],
+        data: str | bytes,
+        comment: str = "",
+        contenttype_guessed: str | None = None,
+        **update_meta,
+    ):
         meta = dict(meta)  # we may get a read-only dict-like, copy it
         # get rid of None values
         update_meta = {key: value for key, value in update_meta.items() if value is not None}
@@ -1022,7 +1103,7 @@ class Item:
 
             self["content_form"]._load(item.content)
 
-        def _dump(self, item):
+        def _dump(self, item: Item) -> tuple[dict[str, Any], Any, str, str]:
             """
             Dump useful data out of :self. :item contains the old item and
             should not be the primary data source; but it can be useful in case
@@ -1032,9 +1113,8 @@ class Item:
                       suitable as arguments of the same names to pass to
                       item.modify
             """
-            # Since the metadata form for tickets is an incomplete one, we load the
-            # original meta and update it with those from the metadata editor
-            # e.g. we get PARENTID in here
+            # Merge original metadata with edited metadata to avoid losing fields
+            # that are not present in the editor form
             meta = item.meta_filter(item.prepare_meta_for_modify(item.meta))
             meta.update(self["meta_form"].value)
             if item.name.endswith("Dict"):
@@ -1045,7 +1125,15 @@ class Item:
             comment = self["comment"].value
             return meta, data, contenttype_guessed, comment
 
-    def do_modify(self):
+    def do_show(
+        self, revid: str, *, item_is_deleted: bool = False, item_may: dict[str, bool] | None = None
+    ) -> ResponseBase | str:
+        """
+        Handle +show GET requests.
+        """
+        raise NotImplementedError
+
+    def do_modify(self, *, item_may: dict[str, bool] | None = None) -> ResponseBase | str:
         """
         Handle +modify requests, both GET and POST.
 
@@ -1057,14 +1145,14 @@ class Item:
     def _save(
         self,
         meta,
-        data=None,
+        data: str | bytes | None = None,
         names=None,
         action=ACTION_SAVE,
-        contenttype_guessed=None,
+        contenttype_guessed: str | None = None,
         comment=None,
         overwrite=False,
         delete=False,
-    ):
+    ) -> tuple[str, int] | None:
         """
         Called by rename (delete calls rename), revert, modify (including first save), admin acl changes.
 
@@ -1086,7 +1174,7 @@ class Item:
         if flaskg.user.language:
             meta[LANGUAGE] = flaskg.user.language
         else:
-            meta[LANGUAGE] = app.cfg.language_default
+            meta[LANGUAGE] = current_app.cfg.language_default
 
         if ACL in meta:
             # we treat this as nothing specified, so fallback to default
@@ -1121,8 +1209,7 @@ class Item:
             if deleted_names:  # some names have been deleted.
                 meta[NAME_OLD] = current_names
                 # if no names left, then set the trash
-                # but not if the item is a ticket (tickets get closed, not deleted)
-                if not new_names and (ITEMTYPE not in meta or not meta[ITEMTYPE] == ITEMTYPE_TICKET):
+                if not new_names:
                     meta[TRASH] = True
                     meta[NAME] = None
             meta[REV_NUMBER] = currentrev.meta.get(REV_NUMBER, 0) + 1
@@ -1160,10 +1247,10 @@ class Item:
             return_rev=True,
         )
         if currentrev is None:
-            item_modified.send(app, fqname=fqname, action=action, new_data=data, new_meta=new_meta)
+            item_modified.send(current_app, fqname=fqname, action=action, new_data=data, new_meta=new_meta)
         else:
             item_modified.send(
-                app,
+                current_app,
                 fqname=fqname,
                 action=action,
                 new_data=data,
@@ -1177,7 +1264,7 @@ class Item:
         close_file(new_meta.revision.data)
         return new_meta[REVID], new_meta[SIZE]
 
-    def handle_variables(self, data, meta):
+    def handle_variables(self, data: str, meta) -> str:
         """Expand @VARIABLE@ in data, where variable is SIG, DATE, etc
 
         TODO: add a means for wiki admins and users to add custom variables.
@@ -1274,7 +1361,9 @@ class Item:
         revs = flaskg.storage.search(query, sortedby=NAME_EXACT, limit=None)
         return revs
 
-    def make_flat_index(self, subitems, isglobalindex=False):
+    def make_flat_index(
+        self, subitems: Iterable[MetaData], isglobalindex: bool = False
+    ) -> tuple[list[IndexEntry], list[IndexEntry]]:
         """
         Create two IndexEntry lists - ``dirs`` and ``files`` - from a list of
         subitems.
@@ -1293,35 +1382,34 @@ class Item:
         :param isglobalindex: True if the query is for global indexes.
         """
         prefixes = [""] if isglobalindex else self.subitem_prefixes
-        # IndexEntry instances of "file" subitems
-        files = []
-        # IndexEntry instances of "directory" subitems
-        dirs = []
-        added_dir_relnames = set()
+        files: list[IndexEntry] = []
+        dirs: list[IndexEntry] = []
+        added_dir_relnames: set[CompositeName] = set()
         for rev in subitems:
             if rev[NAMESPACE] == NAMESPACE_USERPROFILES:
                 continue
             fullnames = rev[NAME]
             for fullname in fullnames:
                 prefix = self.get_prefix_match(fullname, prefixes)
-                if prefix is not None:
-                    fullname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, fullname)
-                    relname = fullname[len(prefix) :]
-                    if "/" in relname:
-                        # Search for the ancestor of current item. E.g. assuming the index root is 'foo' and
-                        # the current item (`rev`) is 'foo/bar/lorem/ipsum', 'foo/bar/lorem' will be found.
-                        direct_relname = relname.rpartition("/")[0]
-                        direct_relname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, direct_relname)
-                        if direct_relname_fqname not in added_dir_relnames:
-                            added_dir_relnames.add(direct_relname_fqname)
-                            direct_fullname = prefix + direct_relname
-                            direct_fullname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, direct_fullname)
-                            dirs.append(IndexEntry(direct_relname, direct_fullname_fqname, {}))
+                if prefix is None:
+                    continue
+                fullname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, fullname)
+                relname = fullname[len(prefix) :]
+                if "/" in relname:
+                    # Search for the ancestor of current item. E.g. assuming the index root is 'foo' and
+                    # the current item (`rev`) is 'foo/bar/lorem/ipsum', 'foo/bar/lorem' will be found.
+                    direct_relname = relname.rpartition("/")[0]
+                    direct_relname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, direct_relname)
+                    if direct_relname_fqname not in added_dir_relnames:
+                        added_dir_relnames.add(direct_relname_fqname)
+                        direct_fullname = prefix + direct_relname
+                        direct_fullname_fqname = CompositeName(rev[NAMESPACE], NAME_EXACT, direct_fullname)
+                        dirs.append(IndexEntry(direct_relname, direct_fullname_fqname, {}))
                 mini_meta = {key: rev[key] for key in (CONTENTTYPE, ITEMTYPE, SIZE, MTIME, REV_NUMBER, NAMESPACE)}
                 if TAGS in rev and rev[TAGS]:
                     mini_meta[TAGS] = rev[TAGS]
                 mini_meta[USERID] = rev.get(USERID, "")
-                mini_meta[ADDRESS] = rev.get(ADDRESS, "") if app.cfg.show_hosts else ""
+                mini_meta[ADDRESS] = rev.get(ADDRESS, "") if current_app.cfg.show_hosts else ""
                 files.append(IndexEntry(relname, fullname_fqname, mini_meta))
         files = sorted(files, key=lambda x: x[1])  # default namespace items are on top
         return dirs, files
@@ -1337,8 +1425,15 @@ class Item:
            isglobalindex: ???
 
         Output:
-          Returns a whoosh.query.Prefix object for the input parameters
+          Returns a whoosh.query.Prefix object for the input parameters,
+          or a NullQuery matching nothing when the item has no subitem
+          prefixes (e.g. an index rooted at an itemid that matches nothing).
         """
+        if not isglobalindex and not self.subitem_prefixes:
+            # an item addressed by something other than a name, such as a
+            # nonexistent itemid, has no names and thus no subitem prefixes;
+            # no stored item can be one of its subitems
+            return NullQuery()
         prefix = "" if isglobalindex else self.subitem_prefixes[0]
         if startswith:
             query = Prefix(NAME_EXACT, prefix + startswith) | Prefix(NAME_EXACT, prefix + startswith.swapcase())
@@ -1437,27 +1532,36 @@ class Default(Contentful):
             may=None,
         )
 
-    def do_show(self, revid, item_is_deleted=False, item_may=None):
+    @override
+    def do_show(
+        self, revid: str, *, item_is_deleted: bool = False, item_may: dict[str, bool] | None = None
+    ) -> ResponseBase | str:
         """
         Display an item. If this is not the current revision, page content will be
         prefaced with links to the next-rev and prior-rev.
         """
-        rev_navigation_ids_dates = rev_navigation.prior_next_revs(revid, self.fqname)
+        rev_navigation_ids_dates = rev_navigation.prior_next_revs(revid, self.meta[ITEMID])
         # create extra meta tags for use by web crawlers
         html_head_meta = {}
         if TAGS in self.meta and self.meta[TAGS]:
             html_head_meta["keywords"] = ", ".join(self.meta[TAGS])
         if SUMMARY in self.meta and self.meta[SUMMARY]:
             html_head_meta["description"] = self.meta[SUMMARY]
+        context = RenderContext(
+            allow_style_attributes=current_app.cfg.allow_style_attributes, convert_inline_style=True, use_nonces=True
+        )
+        markup = self.content.render_data(context)
         return render_template(
             "show.html",
             item=self,
             item_name=self.name,
             fqname=self.fqname,
+            title=unquote(self.name),
             rev=self.rev,
             contenttype=self.contenttype,
             rev_navigation_ids_dates=rev_navigation_ids_dates,
-            data_rendered=Markup(self.content._render_data()),
+            data_rendered=safe_markup(markup),
+            css_classes=context.css_classes,
             html_head_meta=html_head_meta,
             item_is_deleted=item_is_deleted,
             may=item_may,
@@ -1474,10 +1578,11 @@ class Default(Contentful):
         query = And([Term(NAMESPACE, "help-" + flaskg.user.language), Term(NAME_EXACT, content_name)])
         results = list(flaskg.storage.search_meta(query, idx_name=LATEST_REVS, limit=None))
         if results:
-            return "/help-" + flaskg.user.language + "/" + content_name, link_text
-        return "/help-en/" + content_name, _("Alert wiki admin that help items are not loaded")
+            return url_for_item(f"/help-{flaskg.user.language}/{content_name}"), link_text
+        else:
+            return url_for_item(f"/help-en/{content_name}"), _("Alert wiki admin that help items are not loaded")
 
-    def meta_changed(self, meta):
+    def meta_changed(self, meta: MetaData) -> bool:
         """
         Return true if user changed any of the following meta data:
             comment, ACL, summary, tags, names, extra_meta wikidict, usergroup
@@ -1488,6 +1593,7 @@ class Default(Contentful):
             return True
         if request.values.get("meta_form_summary") != meta.get(SUMMARY, None):
             return True
+
         if meta[NAME][0].endswith("Group"):
             try:
                 new = request.values.get(USERGROUP).splitlines()
@@ -1496,20 +1602,28 @@ class Default(Contentful):
             old = meta.get(USERGROUP, None)
             if new != old:
                 return True
+
         if meta[NAME][0].endswith("Dict"):
             new = request.values.get(WIKIDICT)
             new = str_to_dict(new)
             old = meta.get(WIKIDICT, None)
             if new != old:
                 return True
-        new_tags = request.values.get("meta_form_tags").replace(" ", "").split(",")
-        if new_tags == [""]:
-            new_tags = []
-        if new_tags != meta.get(TAGS, None):
+
+        # change in 'names'?
+        new_names = split_string(request.values.get("meta_form_name", ""))
+        if not contain_identical_values(new_names, meta.get(NAME, [])):
             return True
+
+        # change in 'tags'?
+        new_tags = split_string(request.values.get("meta_form_tags", ""))
+        if not contain_identical_values(new_tags, meta.get(TAGS, [])):
+            return True
+
         return False
 
-    def do_modify(self, item_may=None):
+    @override
+    def do_modify(self, *, item_may: dict[str, bool] | None = None) -> ResponseBase | str:
         if isinstance(self.content, NonExistentContent) and not flaskg.user.may.create(self.fqname):
             abort(
                 403,
@@ -1535,18 +1649,50 @@ class Default(Contentful):
         item = self
         flaskg.edit_utils = edit_utils = Edit_Utils(self)
 
+        def make_previews(
+            item: Item, data: bytes | str | None, css_classes: dict[str, str]
+        ) -> tuple[list[PreviewDiffItem] | None, str | None]:
+            if data is None:
+                # TODO: make preview button inactive for empty items, see #1539
+                flash(_("No preview available for empty items."), "error")
+                return None, None
+
+            old_item = Item.create(self.fqname.fullname, rev_id=CURRENT, contenttype=self.contenttype)
+            try:
+                if isinstance(item.content, Text):
+                    old_text = old_item.content.data
+                    old_text = Text(old_item.contenttype, item=old_item).data_storage_to_internal(old_text)
+                    preview_diffs = [
+                        (d[0], safe_markup(d[1]), d[2], safe_markup(d[3])) for d in html_diff(old_text, data)
+                    ]
+                else:
+                    preview_diffs = None
+                render_context = RenderContext(
+                    preview=data,
+                    allow_style_attributes=current_app.cfg.allow_style_attributes,
+                    css_classes=css_classes,
+                    convert_inline_style=True,
+                    use_nonces=True,
+                )
+                preview_rendered = item.content.render_data(render_context)
+                return preview_diffs, preview_rendered
+            finally:
+                close_file(old_item.rev.data)
+
+        preview_supported = isinstance(item.content, Text)
+
         # these will be updated if user has clicked Preview
-        preview_diffs = ""
-        preview_rendered = ""
+        preview_diffs = preview_rendered = None
+        css_classes: dict[str, str] = {}
 
         if request.values.get("cancel"):
             edit_utils.delete_draft()
-            if app.cfg.edit_locking_policy == LOCK:
+            if current_app.cfg.edit_locking_policy == LOCK:
                 edit_utils.unlock_item(cancel=True)
             edit_utils.cursor_close()
             return redirect(url_for_item(**self.fqname.split))
 
-        if app.cfg.edit_locking_policy == LOCK:
+        if current_app.cfg.edit_locking_policy == LOCK:
             locked, msg = edit_utils.lock_item()
             if msg:
                 flash(msg, "info")
@@ -1576,7 +1722,7 @@ class Default(Contentful):
             form = self.ModifyForm.from_item(item)
 
         if method == "POST":
-            # XXX workaround for *Draw items
+            # special handling for *Draw items
             if isinstance(self.content, Draw):
                 try:
                     self.content.handle_post()
@@ -1584,17 +1730,22 @@ class Default(Contentful):
                     edit_utils.cursor_close()
                     abort(403)
                 else:
-                    # *Draw Applets POSTs more than once, redirecting would
-                    # break them
                     edit_utils.cursor_close()
-                    return "OK"
+                    return redirect(url_for_item(**self.fqname.split))
 
             form = self.ModifyForm.from_request(request)
             meta, data, contenttype_guessed, comment = form._dump(self)
+            is_text_upload = True
             if data is not None:
-                if not isinstance(data, (str, bytes)):
+
+                # werkzeug may return form data using type tempfile.SpooledTemporaryFile (issue 1974)
+                if isinstance(data, IOBase) or hasattr(data, "read"):
                     data = data.read()
-                if isinstance(data, bytes):
+
+                # decode text content we may have received in binary form
+                # but only if it looks like text (or we don't know the type)
+                is_text_upload = not contenttype_guessed or contenttype_guessed.startswith("text/")
+                if is_text_upload and isinstance(data, bytes) and isinstance(self.content, Text):
                     encoding = "utf-8"
                     if contenttype_guessed:
                         if m := re.search("charset=(.+?)($|;)", contenttype_guessed):
@@ -1604,29 +1755,27 @@ class Default(Contentful):
                     except ValueError:
                         flash(_("Invalid data content received. Expecting text content."), "error")
                         data = ""
-                if not isinstance(data, str):
+
+                if not isinstance(data, (bytes, str)):
                     abort(422, description="invalid content")
 
             state = dict(fqname=self.fqname, itemid=meta.get(ITEMID), meta=meta)
             if form.validate(state):
                 if request.values.get("preview"):
+                    if not preview_supported:
+                        # we don't expect to reach this code under normal circumstances;
+                        # drop out in case preview was requested via use of a manually constructed url
+                        abort(400, description="Preview not supported")
                     # user has clicked Preview button, create diff and rendered item
-                    edit_utils.put_draft(data)
-                    old_item = Item.create(self.fqname.fullname, rev_id=CURRENT, contenttype=self.contenttype)
-                    old_text = old_item.content.data
-                    old_text = Text(old_item.contenttype, item=old_item).data_storage_to_internal(old_text)
-                    if data:
-                        preview_diffs = [(d[0], Markup(d[1]), d[2], Markup(d[3])) for d in html_diff(old_text, data)]
-                        preview_rendered = item.content._render_data(preview=data)
-                    else:  # TODO: make preview button inactive for empty items, see #1539
-                        flash(_("No preview available for empty items."), "error")
-                    close_file(old_item.rev.data)
+                    edit_utils.put_draft(data if isinstance(data, str) else None)
+                    # prepare data previews
+                    preview_diffs, preview_rendered = make_previews(item, data, css_classes)
                     # update content form text data if data originated from a file upload
-                    if data and form["content_form"]["data_file"]:
+                    if data and form["content_form"]["data_file"] and "data_text" in form["content_form"]:
                         form["content_form"]["data_text"] = data
                 else:
                     # user clicked OK/Save button, check for conflicts,
-                    if "charset" in self.contenttype:
+                    if self.contenttype and "charset" in self.contenttype:
                         draft, draft_data = edit_utils.get_draft()
                         if draft:
                             # will always be a draft for normal users,
@@ -1644,7 +1793,7 @@ class Default(Contentful):
                             if original_text == data and not self.meta_changed(item.meta):
                                 flash(_("Nothing changed, nothing saved."), "info")
                                 edit_utils.delete_draft()
-                                if app.cfg.edit_locking_policy == LOCK:
+                                if current_app.cfg.edit_locking_policy == LOCK:
                                     edit_utils.unlock_item(cancel=True)
                                 edit_utils.cursor_close()
                                 return redirect(url_for_item(**self.fqname.split))
@@ -1667,6 +1816,8 @@ class Default(Contentful):
 
                     # save the new revision, unlock, delete draft
                     contenttype_qs = request.values.get("contenttype")
+                    if not is_text_upload and contenttype_guessed:
+                        contenttype_qs = contenttype_guessed
                     try:
                         self.modify(meta, data, comment, contenttype_guessed, **{CONTENTTYPE: contenttype_qs})
                     except AccessDenied:
@@ -1675,7 +1826,7 @@ class Default(Contentful):
                     else:
                         close_file(self.rev.data)
                         edit_utils.delete_draft()
-                        if app.cfg.edit_locking_policy == LOCK:
+                        if current_app.cfg.edit_locking_policy == LOCK:
                             locked_msg = edit_utils.unlock_item()
                             if locked_msg:
                                 logging.error(f"Item saved but locked by someone else: {self.fqname!r}")
@@ -1721,9 +1872,9 @@ class Default(Contentful):
                             "error",
                         )
 
-        if app.cfg.edit_locking_policy == LOCK:
+        if current_app.cfg.edit_locking_policy == LOCK:
             # we pass lock_duration so javascript can show alert before timer expires
-            lock_duration = app.cfg.edit_lock_time * 60
+            lock_duration = current_app.cfg.edit_lock_time * 60
         else:
             lock_duration = None
         edit_utils.cursor_close()
@@ -1741,8 +1892,10 @@ class Default(Contentful):
             form=form,
             search_form=None,
             help=help,
-            preview_diffs=preview_diffs,
-            preview_rendered=preview_rendered,
+            preview_supported=preview_supported,
+            preview_diffs=preview_diffs or "",
+            preview_rendered=preview_rendered or "",
+            css_classes=css_classes,
             edit_rows=edit_rows,
             is_modify_text=is_modify_text,
             draft_data=draft_data,
@@ -1777,7 +1930,10 @@ class NonExistent(Item):
     def _convert(self, doc):
         abort(404)
 
-    def do_show(self, revid, **kwargs):
+    @override
+    def do_show(
+        self, revid: str, *, item_is_deleted: bool = False, item_may: dict[str, bool] | None = None
+    ) -> Response:
         # First, check if the current user has the required privileges
         if flaskg.user.may.create(self.fqname):
             content = self._select_itemtype()
@@ -1785,7 +1941,8 @@ class NonExistent(Item):
             content = render_template("show_nonexistent.html", item_name=self.name, fqname=self.fqname)
         return Response(content, 404)
 
-    def do_modify(self):
+    @override
+    def do_modify(self, *, item_may: dict[str, bool] | None = None) -> ResponseBase | str:
         # First, check if the current user has the required privileges
         if not flaskg.user.may.create(self.fqname):
             abort(403)
@@ -1793,18 +1950,15 @@ class NonExistent(Item):
 
     def _select_itemtype(self):
         """
-        TODO: Here we bypass the code that allows a user to select an itemtype just before
         creating a new item:
 
             Default - Wiki item
             Blog - Blog item
             Blog entry - Blog entry item
-            Ticket - Ticket item
 
-        Blogs and Tickets are broken.
+        Blogs are broken.
 
-        If you want to work on tickets or blogs, create a new branch and revert the change
-        made on or about 2017-07-04:
+        If you want to work on blogs, create a new branch and revert the change made on or about 2017-07-04:
         """
         # if this is a subitem, verify all parent items exist
         try:
@@ -1836,30 +1990,27 @@ class NonExistent(Item):
             similar_names=similar_names,
         )
 
-        # dead code, see above
-        return render_template(
-            "modify_select_itemtype.html",
-            item=self,
-            item_name=self.name,
-            fqname=self.fqname,
-            itemtypes=item_registry.shown_entries,
-        )
-
-    def rename(self, name, comment=""):
+    @override
+    def rename(self, names: str | list[str], comment: str = "") -> None:
         # pointless for non-existing items
         pass
 
-    def delete(self, comment=""):
+    @override
+    def delete(self, comment: str = "", do_subitems: bool = True, ajax: bool = False) -> tuple[list, list]:
         # pointless for non-existing items
-        pass
+        return [], []
 
-    def revert(self, comment=""):
+    @override
+    def revert(self, comment: str = "") -> tuple[str, int] | None:
         # pointless for non-existing items
-        pass
+        return None
 
-    def destroy(self, comment="", destroy_item=False):
+    @override
+    def destroy(
+        self, comment: str = "", destroy_item: bool = False, subitem_names: list = [], ajax: bool = False
+    ) -> tuple[list[str], list[str]]:
         # pointless for non-existing items
-        pass
+        return [], []
 
 
 load_package_modules(__name__, __path__)

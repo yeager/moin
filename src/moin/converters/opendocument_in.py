@@ -8,35 +8,54 @@ MoinMoin - OpenDocument Format (ODF) input converter.
 ODF documents can be created with OpenOffice.org, LibreOffice, and other software.
 """
 
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
+
 import zipfile
+import zlib
 
 from moin.constants.keys import NAME
+from moin.converters.base import ConverterBase
+from moin.log import getLogger
 from moin.utils.mime import Type, type_text_plain
 
 from . import default_registry
 from .xml_in import strip_xml
 
-from moin import log
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from moin.storage.middleware.indexing import Revision
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
-class OpenDocumentIndexingConverter:
+class OpenDocumentIndexingConverter(ConverterBase):
+
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, rev, contenttype=None, arguments=None):
-        zf = zipfile.ZipFile(rev.data, "r")  # rev is file-like
+    def __call__(self, rev: Revision, contenttype: str | None = None, arguments: Arguments | None = None) -> str:
         try:
-            data = zf.read("content.xml")
+            with zipfile.ZipFile(rev.data, "r") as zf:  # rev.data is file-like
+                data = zf.read("content.xml")
             text = data.decode("utf-8")
             text = strip_xml(text)
             return text
-        except AttributeError as e:
-            logging.warning(f"Content of file {rev.meta[NAME]} is not seekable. {str(e)}")
-        finally:
-            zf.close()
+        except (
+            KeyError,
+            zipfile.BadZipFile,
+            UnicodeDecodeError,
+            OSError,
+            AttributeError,
+            zlib.error,
+            RuntimeError,
+            NotImplementedError,
+        ) as e:
+            logger.warning(f"Content of file {rev.meta[NAME]} could not be read: {e}")
+            return ""
 
 
 opendocument_types = """\

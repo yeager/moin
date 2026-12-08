@@ -8,6 +8,14 @@ function MoinMoin() {
     "use strict";
 }
 
+const moinPolicy = window?.trustedTypes?.createPolicy(
+    'moin',
+    {
+        createHTML: (value) => value
+    }
+)
+window.moinPolicy = moinPolicy;
+
 // Utility function to add a message to moin flash area. Message can be removed by clicking on it.
 MoinMoin.prototype.MOINFLASHINFO = "moin-flash moin-flash-info";
 MoinMoin.prototype.MOINFLASHWARNING = "moin-flash moin-flash-warning";
@@ -43,10 +51,17 @@ function localStorageAvailable() {
 // executed on page ready, if this is a modify view add action to Cancel button
 function cancelEdit() {
     "use strict";
-    $('.moin-cancel').click(function () {
-        // do not ask to leave page; any edits will be lost, but browser back button may restore edits
+    $('#moin-cancel-text-button').click(function (event) {
+        if ($('#moin-modify').hasClass('moin-changed-input') &&
+            !window.confirm(_("All changes will be discarded!"))) {
+            event.preventDefault();
+            return;
+        }
         $('#moin-modify').removeClass('moin-changed-input');
-        window.location = $('#moin-wiki-root').val() + '/' + $('#moin-item-name').val();
+        if ($(this).hasClass('moin-cancel')) {
+            event.preventDefault();
+            window.location = $('#moin-wiki-root').val() + '/' + $('#moin-item-name').val();
+        }
     });
 }
 
@@ -199,11 +214,11 @@ MoinMoin.prototype.initTransclusionOverlays = function () {
         // if this is the transcluded item page, do not wrap (avoid creating useless overlay links to same page)
         if (location.pathname !== elem.getAttribute('data-href')) {
             if (elem.tagName === 'DIV') {
-                wrapper = $('<div class="moin-item-wrapper"></div>');
+                wrapper = $(moinPolicy.createHTML('<div class="moin-item-wrapper"></div>'));
             } else {
-                wrapper = $('<span class="moin-item-wrapper"></span>');
+                wrapper = $(moinPolicy.createHTML('<span class="moin-item-wrapper"></span>'));
             }
-            overlayUL = $('<a class="moin-item-overlay-ul"></a>');
+            overlayUL = $(moinPolicy.createHTML('<a class="moin-item-overlay-ul"></a>'));
             $(overlayUL).attr('href', elem.getAttribute('data-href'));
             overlayLR = $(overlayUL).clone(true);
             $(overlayUL).append(rightArrow);
@@ -386,7 +401,7 @@ MoinMoin.prototype.enhanceUserSettings = function () {
 
     // create a UL that will be displayed as row of tabs or column of buttons
     var tabs = $('#moin-usersettings'),
-        titles = $('<ul class="moin-tab-titles">'),
+        titles = $(moinPolicy.createHTML('<ul class="moin-tab-titles">')),
         hashTag = window.location.hash,
         tab;
     // for each form on page, create a corresponding LI
@@ -438,7 +453,7 @@ MoinMoin.prototype.enhanceUserSettings = function () {
             // the values differ
             if (!$('.moin-change-indicator', title).length) {
                 // only add a change indicator if there none
-                title.append($('<span class="moin-change-indicator">*</span>'));
+                title.append($(moinPolicy.createHTML('<span class="moin-change-indicator">*</span>')));
             }
         }
     }
@@ -469,9 +484,10 @@ MoinMoin.prototype.enhanceUserSettings = function () {
         buttonDotAnimation = setInterval(buttonRunAnimation, 500);
         buttonRunAnimation();
 
+        MoinMoin.prototype.clearFlashMessages();
+
         // send the form to the server
         $.post(form.attr('action'), form.serialize(), function (data) {
-            var i, f, newform;
             clearInterval(buttonDotAnimation);
             // if the response indicates a redirect, set the new location
             if (data.redirect) {
@@ -480,7 +496,7 @@ MoinMoin.prototype.enhanceUserSettings = function () {
                 return;
             }
             // get the new form element from the response
-            newform = $(data.form);
+            const newform = $(data.form);
             // set event handlers on the new form
             newform.submit(submitHandler);
             newform.change(changeHandler);
@@ -488,7 +504,13 @@ MoinMoin.prototype.enhanceUserSettings = function () {
             newform.data('initialForm', newform.serialize());
             // replace the old form with the new one
             form.replaceWith(newform);
-            if (ev.currentTarget.id === 'usersettings_ui' ||  ev.currentTarget.id === 'usersettings_personal') {
+            // check if form processing gave back an error; don't reload the page
+            // in case an error is present as this would cause validation error
+            // messages present in 'newform' to get lost.
+            const has_error = 'flash' in data && data.flash[0][1] === 'error';
+            if ((ev.currentTarget.id === 'usersettings_ui' || ev.currentTarget.id === 'usersettings_personal') &&
+                !has_error
+            ) {
                 MoinMoin.prototype.saveFlashMessages(data.flash)
                 // theme or language may have changed, show user the new theme/language
                 location.reload(true);
@@ -746,7 +768,7 @@ MoinMoin.prototype.diffScroll = function () {
             $(".moin-diff-highlight").removeClass("moin-diff-highlight");
             // if target has been found, highlight element and scroll to it
             $(target).addClass("moin-diff-highlight");
-            $(target).prepend($('<span id="' + next + '"></span>'));
+            $(target).prepend($(moinPolicy.createHTML('<span id="' + next + '"></span>')));
             window.location.href = url + "#" + next;
             return false;
         });
@@ -856,19 +878,42 @@ $(document).ready(function () {
     $('#moin-modify').on('change keyup keydown', 'input, textarea, select', function (e) {
         $('#moin-modify').addClass('moin-changed-input');
     });
-
+    $('#moin-preview-text-button').on('click', function () {
+        $('#moin-modify').removeClass('moin-changed-input');
+    });
     $('#moin-save-text-button').on('click', function () {
         $('#moin-modify').removeClass('moin-changed-input');
         location.hash = '';
     });
+    $('#moin-blog-search-this').on('click', function () {
+        $('#moin-searchform').attr('action', $(this).data(this.checked ? 'blog-search-url' : 'search-url'));
+    });
+
+    // topside theme
+    $('.moin-button-save').on('click', function () { document.getElementById('moin-save-text-button').click(); });
+    $('.moin-button-preview').on('click', function () { document.getElementById('moin-preview-text-button').click(); });
+    $('.moin-button-cancel').on('click', function () { document.getElementById('moin-cancel-text-button').click(); });
+
+    // slideshow.html
+    $('.slide-nav-prev').on('click', function () { prevSlide(); });
+    $('.slide-nav-next').on('click', function () { nextSlide(); });
+    $('.slide-nav-first').on('click', function () { showSlide(1); });
+    $('.slide-nav-last').on('click', function () { lastSlide(); });
+
+    // CKEditor
+    const editor_elem = document.querySelector(".ckeditor");
+    if (editor_elem) {
+        createEditor(editor_elem)
+    }
 
     // add function to be executed when user clicks Load Draft button on +modify page
     $('.moin-load-draft').on('click', function () {
-        try { CKEDITOR.prop;
-            CKEDITOR.instances.f_content_form_data_text.setData($('#moin-draft-data').val());
+        const draft_data = $('#moin-draft-data').val()
+        try {
+            window.ckeditor.setData(draft_data);
         }
         catch {
-            $('.moin-edit-content').val($('#moin-draft-data').val());
+            $('.moin-edit-content').val(draft_data);
         }
         $('#moin-modify').addClass('moin-changed-input');
         $('.moin-load-draft').hide();
@@ -891,9 +936,18 @@ $(document).ready(function () {
 
     // give user 1 minute warning before edit lock expires
     if ($("#moin-lock_duration").length) {
-        setTimeout(function() {
-            alert(_("Your edit lock will expire in 1 minute: ") + $('#moin-item-name').val())}, (($("#moin-lock_duration").val() - 60) * 1000));
+        const timeout_s = Math.max($('#moin-lock_duration').val() - 60, 0);
+        setTimeout(
+            function() {
+                $('#moin-edit-lock-timeout-hint').removeClass('hidden');
+            },
+            timeout_s * 1000
+        );
+        $('#moin-edit-lock-timeout-hint').on('click', function () {
+            $(this).addClass('hidden');
+        });
     }
+
 
     // convert FontAwesome data-style color & font-size attributes to css attr,
     // cannot do style in macros/FontAwesome.py because CSP flags inline style attributes
@@ -909,7 +963,7 @@ $(document).ready(function () {
         }
     });
 
-    $('textarea.moin-autosize').autosize();
+    $('textarea.moin-autosize').each(function(){autosize(this)});
 
     showAllOptions();
 

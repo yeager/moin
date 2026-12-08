@@ -11,12 +11,11 @@ import pytest
 
 from . import serialize, XMLNS_RE3, TAGSTART_RE
 
-from moin.utils.tree import html, moin_page, xlink, xml, docbook, xinclude
 from moin.converters.docbook_in import Converter
+from moin.log import getLogger
+from moin.utils.tree import html, moin_page, xlink, xml, docbook, xinclude
 
-from moin import log
-
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 etree = pytest.importorskip("lxml.etree")  # noqa
 
@@ -55,14 +54,14 @@ class Base:
 
     def do(self, input, xpath_query):
         string_to_parse = self.handle_output(input)
-        logging.debug(f"After the DocBook in conversion: {string_to_parse}")
+        logger.debug(f"After the DocBook in conversion: {string_to_parse}")
         tree = etree.parse(StringIO(string_to_parse))
         print("string_to_parse = %s" % string_to_parse)  # provide a clue for failing tests
         assert tree.xpath(xpath_query, namespaces=self.namespaces_xpath)
 
     def do_nonamespace(self, input, xpath_query):
         string_to_parse = self.handle_output(input, nonamespace=True)
-        logging.debug(f"After the DocBook in conversion: {string_to_parse}")
+        logger.debug(f"After the DocBook in conversion: {string_to_parse}")
         tree = etree.parse(StringIO(string_to_parse))
         assert tree.xpath(xpath_query, namespaces=self.namespaces_xpath)
 
@@ -73,19 +72,14 @@ class TestConverter(Base):
 
     data = [
         (
-            "<article><para>Test</para></article>",
-            # <page><body><div html:class="db-article"><p>Test</p></div></body></page>
-            '/page/body/div[@html:class="db-article"][p="Test"]',
-        ),
-        (
             "<article><simpara>Test</simpara></article>",
             # <page><body><div html:class="article"><p>Test</p></div></body></page>
-            '/page/body/div[p="Test"]',
+            '/page/body/div[@html:class="db-article"][p="Test"]',
         ),
-        (
-            "<article><formalpara><title>Title</title><para>Test</para></formalpara></article>",
-            # <page><body><div html:class="article"><p html:title="Title">Test</p></div></body></page>
-            '/page/body/div/p[text()="Test"][@html:title="Title"]',
+        (  # see also test of <para> with block children below
+            "<article><para>Test</para></article>",
+            # <page><body><div html:class="db-article"><p>Test</p></div></body></page>
+            '/page/body/div[p="Test"]',
         ),
         (
             "<article><sect1><title>Heading 1</title> <para>First Paragraph</para></sect1></article>",
@@ -106,9 +100,14 @@ class TestConverter(Base):
         ),
         # XML attributes: We support all the xml standard attributes
         (
-            '<article><para xml:base="http://base.tld" xml:id="id" xml:lang="en">Text</para></article>',
-            # <page><body><div html:class="article"><p xml:base="http://base.tld" xml:id="id" xml:lang="en">Text</p></div></body></page>
-            '/page/body/div/p[@xml:base="http://base.tld"][@xml:id="id"][@xml:lang="en"][text()="Text"]',
+            '<article><para xml:base="http://base.tld" xml:id="myid" xml:lang="en">Text</para></article>',
+            # <page><body><div html:class="article"><p xml:base="http://base.tld" xml:id="myid" xml:lang="en">Text</p></div></body></page>
+            '/page/body/div/p[@xml:base="http://base.tld"][@xml:id="myid"][@xml:lang="en"][text()="Text"]',
+        ),
+        (  # place standard attributes at the element, not its first child
+            '<article><para xml:id="myid">emphasised  <emphasis>text</emphasis></para></article>',
+            # <page><body><div html:class="db-article"><p xml:id="myid">emphasised  <emphasis>text</emphasis></p></div></body></page>
+            '/page/body/div/p[@xml:id="myid"]/emphasis[text()="text"]',
         ),
         # ANCHOR --> SPAN
         (
@@ -285,8 +284,18 @@ class TestConverter(Base):
     data = [
         (
             "<article><para>Text Para<footnote><para>Text Footnote</para></footnote></para></article>",
-            # <page><body><div html:class="article"><p>Text Para<note note-class="footnote"><note-body><p>Text Footnote</p></note-body></note></p></div></body></page>
-            '/page/body/div/p[text()="Text Para"]/note[@note-class="footnote"]/note-body/p[text()="Text Footnote"]',
+            # <page><body><div html:class="article"><p>Text Para<note note-class="footnote"><p>Text Footnote</p></note></p></div></body></page>
+            '/page/body/div/p[text()="Text Para"]/note[@note-class="footnote"]/p[text()="Text Footnote"]',
+        ),
+        (
+            '<article><para>text<footnote xml:id="fn42"><para>footnote with id</para><para>second paragraph</para></footnote></para></article>',
+            # <div html:class="db-article"><p>text<note note-class="footnote" xml:id="fn42"><p>footnote with id</p><p>second paragraph</p></note></p></div>
+            '/page/body/div/p[text()="text"]/note[@note-class="footnote"][@xml:id="fn42"][p[text()="footnote with id"]]/p[text()="second paragraph"]',
+        ),
+        (
+            '<article><para>additional footnote reference<footnoteref linkend="fn42" /></para></article>',
+            # <div html:class="db-article"><p>additional footnoteref reference<noteref xlink:href="#fn42" /></p></div>
+            '/page/body/div/p[text()="additional footnote reference"]/noteref[@xlink:href="#fn42"]',
         ),
         (
             "<article><para><quote>text</quote></para></article>",
@@ -362,17 +371,25 @@ class TestConverter(Base):
         ),
         # OLINK
         (
-            '<article><para><olink targetdoc="uri" targetptr="anchor">link</olink></para></article>',
-            # <page><body><div html:class="article"><para><a xlink:href="uri#anchor">link</a></para></div></body></page>
-            '/page/body/div/p/a[@xlink:href="uri#anchor"][text()="link"]',
+            '<article><para><olink targetdoc="http:example.org/page" targetptr="anchor">link</olink></para></article>',
+            # <page><body><div html:class="article"><para><a xlink:href="http:example.org/page#anchor">link</a></para></div></body></page>
+            '/page/body/div/p/a[@xlink:href="http:example.org/page#anchor"][text()="link"]',
         ),
-        # Link w/ javascript: scheme
+        # only approved URI schemes are used in a "href" (others are handled as part of a local item name):
         (
-            "<article><para><ulink url=\"javascript:alert('xss')\">link</ulink></para></article>",
-            # the href attribute will default to None because javascript is not an allowed url scheme
-            # we don't care how it gets rendered as long as the javascript doesn't show up
-            # <page><body><div html:class="article"><p><a xlink:href="None">link</a></p></div></body></page>
-            '/page/body/div/p/a[@xlink:href="None"][text()="link"]',
+            """<article><para><link xlink:href="javascript:alert('hi')">click me</link></para></article>""",
+            # <page><body><div html:class="article"><p><a xlink:href="wiki.local:javascript:alert%28'hi'%29">click me</a></p></div></body></page>
+            """/page/body/div/p/a[@xlink:href="wiki.local:javascript:alert%28'hi'%29"][text()="click me"]""",
+        ),
+        (
+            """<article><para><olink targetdoc="javascript:alert('hi')" targetptr="anchor">o-link</olink></para></article>""",
+            # <page><body><div html:class="article"><p><a xlink:href="wiki.local:javascript:alert%28'hi'%29">link</a></p></div></body></page>
+            """/page/body/div/p/a[@xlink:href="wiki.local:javascript:alert%28'hi'%29#anchor"][text()="o-link"]""",
+        ),
+        (
+            """<article><para><ulink url="javascript:alert('xss')">u-link</ulink></para></article>""",
+            # <page><body><div html:class="article"><p><a xlink:href="wiki.local:javascript:alert%28'xss'%29">u-link</a></p></div></body></page>
+            """/page/body/div/p/a[@xlink:href="wiki.local:javascript:alert%28'xss'%29"][text()="u-link"]""",
         ),
     ]
 
@@ -398,11 +415,11 @@ class TestConverter(Base):
             # <page><body><div html:class="article"><blockcode>Text</blockcode></div></body></page>
             '/page/body/div[blockcode="Text"]',
         ),
-        # LITERAL --> CODE
+        # LITERAL --> LITERAL
         (
             "<article><para>text<literal>literal</literal></para></article>",
-            # <page><body><div html:class="article"><p>text<code>literal</code></p></div></body></page>
-            '/page/body/div/p[text()="text"][code="literal"]',
+            # <page><body><div html:class="article"><p>text<literal>literal</literal></p></div></body></page>
+            '/page/body/div/p[text()="text"][literal="literal"]',
         ),
         (
             "<article><blockquote><attribution>author</attribution>text</blockquote></article>",
@@ -415,11 +432,17 @@ class TestConverter(Base):
             # <page><body><div html:class="article"><p><code>Text</code></p></article>
             '/page/body/div/p[code="Text"]',
         ),
-        # COMPUTEROUTPUT --> CODE
+        # COMPUTEROUTPUT --> SAMP
         (
             "<article><para><computeroutput>Text</computeroutput></para></article>",
-            # <page><body><div html:class="article"><p><code>Text</code></p></article>
-            '/page/body/div/p[code="Text"]',
+            # <page><body><div html:class="article"><p><samp>Text</samp></p></article>
+            '/page/body/div/p[samp="Text"]',
+        ),
+        # USERINPUT --> KBD
+        (
+            "<article><para><userinput>Ctrl-X</userinput></para></article>",
+            # <page><body><div html:class="article"><p><kbd>Ctrl-X</kbd></p></article>
+            '/page/body/div/p[kbd="Ctrl-X"]',
         ),
         # MARKUP --> CODE
         (
@@ -455,8 +478,8 @@ class TestConverter(Base):
         # Test for video object
         (
             '<article><para><mediaobject><videoobject><videodata fileref="test.avi"/></videoobject></mediaobject></para></article>',
-            # <page><body><div html:class="db-article"><p><div html:class="db-mediaobject"><xinclude:include type="video/" html:alt="test.avi" xinclude:href="wiki.local:test.avi" /></div></p></div></body></page>
-            '/page/body/div/p/div[@html:class="db-mediaobject"]/xinclude:include[@xinclude:href="wiki.local:test.avi"][@type="video/"]',
+            # <page><body><div html:class="db-article"><div html:class="db-para"><div html:class="db-mediaobject"><xinclude:include type="video/" html:alt="test.avi" xinclude:href="wiki.local:test.avi" /></div></div></div></body></page>
+            '/page/body/div/div[@html:class="db-para"]/div[@html:class="db-mediaobject"]/xinclude:include[@xinclude:href="wiki.local:test.avi"][@type="video/"]',
         ),
         # Test for image object with different imagedata
         (
@@ -483,17 +506,17 @@ class TestConverter(Base):
             # <page><body><div html:class="db-article"><p>text<emphasis>strong</emphasis></p></div></body></page>
             '/page/body/div/p[text()="text"]/emphasis[text()="strong"]',
         ),
-        # SUBSCRIPT --> SPAN baseline-shift = 'sub'
+        # SUBSCRIPT --> SUB
         (
             "<article><para><subscript>sub</subscript>script</para></article>",
-            # <page><body><div html:class="article"><p>script<span baseline-shift="sub">sub</span></p></div></body></page>
-            '/page/body/div/p[text()="script"]/span[@baseline-shift="sub"][text()="sub"]',
+            # <page><body><div html:class="article"><p><sub>sub</sub>script</p></div></body></page>
+            '/page/body/div/p[text()="script"]/sub["sub"]',
         ),
-        # SUPERSCRIPT --> SPAN baseline-shift = 'super'
+        # SUPERSCRIPT --> SUP
         (
             "<article><para><superscript>super</superscript>script</para></article>",
-            # <page><body><div html:class="article"><p>script<span baseline-shift="super">super</span></p></div></body></page>
-            '/page/body/div/p[text()="script"]/span[@baseline-shift="super"][text()="super"]',
+            # <page><body><div html:class="article"><p><sup>super</sup>script</p></div></body></page>
+            '/page/body/div/p[text()="script"]/sup["super"]',
         ),
         # PHRASE --> SPAN
         (
@@ -545,6 +568,65 @@ class TestConverter(Base):
         self.do(input, xpath)
 
     data = [
+        # Test misc block-level elements
+        # DocBook <para> may contain block elements
+        (
+            "<article><para>pre text <informalexample><para>ex ample</para></informalexample> post text</para></article>",
+            # <page><body><div html:class="db-article"><div html:class="db-para">pre text <div html:class="db-example"><p>ex ample</p></div> post text</div></div></body></page>
+            '/page/body/div/div[@html:class="db-para"]/div[@html:class="db-example"]/p[text()="ex ample"]',
+        ),
+        # "Formal paragraph" with title (typically set as run-in heading)
+        (
+            "<article><formalpara><title>Heading</title><para>Test</para></formalpara></article>",
+            # <page><body><div html:class="db-article"><div html:class="db-formalpara"><div html:class="db-title">Heading</div><p>Test</p></div></div></body></page>
+            '/page/body/div/div[@html:class="db-formalpara"][./div[@html:class="db-title"][text()="Heading"]]/p[text()="Test"]',
+        ),
+        (  # TODO: test also for title and content
+            "<article><sidebar><title>Title</title><para>content</para></sidebar></article>",
+            # '/page/body/div/div[@html-tag="aside"][@html:class="sidebar"][@html:title="Title"]',
+            '/page/body/div/aside[@html:class="sidebar"]',
+        ),
+        (
+            '<article><figure><mediaobject><imageobject><imagedata fileref="test.png"/></imageobject></mediaobject><title>Testbild</title></figure></article>',
+            # <page><body><div html:class="db-article"><figure><div html:class="db-mediaobject"><xinclude:include type="image/" html:alt="test.png" xinclude:href="wiki.local:test.png" /></div><figcaption>Testbild</figcaption></figure></div></body></page>
+            '/page/body/div/figure/div/xinclude:include[@xinclude:href="wiki.local:test.png"]',
+            # TODO: <title> -> <figcaption>
+            # '/page/body/div/figure/figcaption[text()="Testbild"]',
+        ),
+        (
+            '<article><informalfigure><mediaobject><imageobject><imagedata fileref="test.png"/></imageobject></mediaobject></informalfigure></article>',
+            # <page><body><div html:class="db-article"><figure><div html:class="db-mediaobject"><xinclude:include type="image/" html:alt="test.png" xinclude:href="wiki.local:test.png" /></div></figure></div></body></page>
+            '/page/body/div/figure/div/xinclude:include[@xinclude:href="wiki.local:test.png"]',
+        ),
+    ]
+
+    @pytest.mark.parametrize("input,xpath", data)
+    def test_block_elements(self, input, xpath):
+        self.do(input, xpath)
+
+    data = [
+        (
+            "<article><para>a <citetitle>Title of Cited Work</citetitle></para></article>",
+            # <page><body><div html:class="db-article"><p>a <emphasis html-tag="cite">Title of Cited Work</emphasis></p></div></body></page>
+            '/page/body/div/p/emphasis[@html-tag="cite"][text()="Title of Cited Work"]',
+        ),
+        (
+            "<article><para>Adapt <envar>PATH</envar>.</para></article>",
+            # <page><body><div html:class="db-article"><p>Adapt <span html:class="db-envar">PATH</span>.</p></div></body></page>
+            '/page/body/div/p/span[@html:class="db-envar"][text()="PATH"]',
+        ),
+        (
+            "<article><simpara><inlineequation><mathphrase>𝐸 = 𝑚𝑐²</mathphrase></inlineequation></simpara></article>",
+            # <page><body><div html:class="db-article"><p><span html:class="db-inlineequation"><span html:class="db-mathphrase">𝐸 = 𝑚𝑐²</span></span></p></div></body></page>
+            '/page/body/div/p/span[@html:class="db-inlineequation"]/span[@html:class="db-mathphrase"][text()="𝐸 = 𝑚𝑐²"]',
+        ),
+    ]
+
+    @pytest.mark.parametrize("input,xpath", data)
+    def test_inline_elements(self, input, xpath):
+        self.do(input, xpath)
+
+    data = [
         (
             '<article><para><trademark class="copyright">MoinMoin</trademark></para></article>',
             # <page><body><div html:class="db-article"><p><span html:class="db-trademark">\xa9  MoinMoin</span></p></div></body></page>
@@ -562,8 +644,8 @@ class TestConverter(Base):
         ),
         (
             '<article><para><trademark class="service">MoinMoin</trademark></para></article>',
-            # <page><body><div html:class="article"><p><span class="db-trademark">MoinMoin<span baseline-shift="super">SM</span></span></p></div></body></page>
-            '/page/body/div/p/span[@html:class="db-trademark"][text()="MoinMoin"]/span[@baseline-shift="super"][text()="SM"]',
+            # <page><body><div html:class="article"><p><span class="db-trademark">MoinMoin<sup>SM</sup></span></p></div></body></page>
+            '/page/body/div/p/span[@html:class="db-trademark"][text()="MoinMoin"]/sup[text()="SM"]',
         ),
         (
             "<article><para><trademark>MoinMoin</trademark></para></article>",

@@ -12,15 +12,15 @@ from emeraldtree import ElementTree as ET
 
 from . import XMLNS_RE, TAGSTART_RE
 
-from moin.utils.tree import html, moin_page, xlink
+from moin.utils.tree import html, moin_page, xlink, xml
 from moin.converters.moinwiki_out import Converter
 
 
 class Base:
-    input_namespaces = ns_all = 'xmlns="{}" xmlns:page="{}" xmlns:xlink="{}" xmlns:html="{}"'.format(
-        moin_page.namespace, moin_page.namespace, xlink.namespace, html.namespace
+    input_namespaces = ns_all = (
+        f'xmlns="{moin_page}" xmlns:page="{moin_page}" xmlns:html="{html}" xmlns:xlink="{xlink}" xmlns:xml="{xml}"'
     )
-    output_namespaces = {moin_page.namespace: "page"}
+    output_namespaces = {moin_page: "page"}
 
     input_re = TAGSTART_RE
     output_re = XMLNS_RE
@@ -52,13 +52,14 @@ class TestConverter(Base):
         ("<page:strong>strong</page:strong>", "'''strong'''"),
         ("<page:emphasis>emphasis</page:emphasis>", "''emphasis''"),
         ("<page:blockcode>blockcode</page:blockcode>", "{{{\nblockcode\n}}}\n"),
-        ("<page:code>monospace</page:code>", "`monospace`"),
+        ("<page:code>code</page:code>", "{{{code}}}"),
+        ("<page:literal>monospace</page:literal>", "`monospace`"),
         ("<page:del>stroke</page:del>", "--(stroke)--"),
         ("<page:ins>underline</page:ins>", "__underline__"),
-        ('<page:span page:font-size="120%">larger</page:span>', "~+larger+~"),
-        ('<page:span page:font-size="85%">smaller</page:span>', "~-smaller-~"),
-        ('<page:tag><page:span page:baseline-shift="super">super</page:span>script</page:tag>', "^super^script"),
-        ('<page:tag><page:span page:baseline-shift="sub">sub</page:span>script</page:tag>', ",,sub,,script"),
+        ('<page:span html:class="moin-big">larger</page:span>', "~+larger+~"),
+        ('<page:span html:class="moin-small">smaller</page:span>', "~-smaller-~"),
+        ("<page:tag><page:sup>super</page:sup>script</page:tag>", "^super^script"),
+        ("<page:tag><page:sub>sub</page:sub>script</page:tag>", ",,sub,,script"),
     ]
 
     @pytest.mark.parametrize("input,output", data)
@@ -173,6 +174,10 @@ class TestConverter(Base):
             '<page:table><page:table-body><page:table-row><page:table-cell page:number-rows-spanned="2">cell spanning 2 rows</page:table-cell><page:table-cell>cell in the 2nd column</page:table-cell></page:table-row><page:table-row><page:table-cell>cell in the 2nd column of the 2nd row</page:table-cell></page:table-row><page:table-row><page:table-cell page:number-columns-spanned="2">test</page:table-cell></page:table-row><page:table-row><page:table-cell page:number-columns-spanned="2">test</page:table-cell></page:table-row></page:table-body></page:table>',
             '||<rowspan="2">cell spanning 2 rows||cell in the 2nd column||\n||cell in the 2nd column of the 2nd row||\n||<colspan="2">test||\n||<colspan="2">test||\n',
         ),
+        # (  # TODO: support export of IDs
+        #     '<page><body><table class="moin-wiki-table"><table-body><table-row xml:id="my-id"><table-cell>Cell</table-cell></table-row></table-body></table></body></page>',
+        #     '||<rowid="my-id">Cell||\n',
+        # ),
     ]
 
     @pytest.mark.parametrize("input,output", data)
@@ -180,9 +185,10 @@ class TestConverter(Base):
         self.do(input, output)
 
     data = [
+        ('<page:note page:note-class="footnote"><page:p>test</page:p></page:note>', "<<FootNote(test)>>"),
         (
-            '<page:note page:note-class="footnote"><page:note-body>test</page:note-body></page:note>',
-            "<<FootNote(test)>>",
+            '<page:note page:note-class="footnote"><page:p>first\nparagraph</page:p><page:p>second\nparagraph</page:p></page:note>',
+            "<<FootNote(first paragraph<<BR>>second paragraph)>>",
         ),
         ('<page:tag><page:table-of-content page:outline-level="2" /></page:tag>', "<<TableOfContents(2)>>\n"),
         (
@@ -206,7 +212,7 @@ class TestConverter(Base):
         ),
         (
             '<page:page><page:body><page:page><page:body page:class="red solid"><page:p>This is wiki markup in a <page:strong>div</page:strong> with <page:ins>css</page:ins> <page:code>class="red solid"</page:code>.</page:p></page:body></page:page></page:body></page:page>',
-            "{{{#!wiki red/solid\nThis is wiki markup in a '''div''' with __css__ `class=\"red solid\"`.\n}}}\n",
+            "{{{{#!wiki red/solid\nThis is wiki markup in a '''div''' with __css__ {{{class=\"red solid\"}}}.\n}}}}\n",
         ),
         (
             '<page:page><page:body><page:part page:content-type="x-moin/format;name=creole"><page:arguments><page:argument page:name="style">st: er</page:argument><page:argument page:name="class">par: arg para: arga</page:argument></page:arguments><page:body>... **bold** ...</page:body></page:part></page:body></page:page>',

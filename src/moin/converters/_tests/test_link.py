@@ -5,12 +5,13 @@
 MoinMoin - moin.converters.link tests.
 """
 
+import pytest
+
 from emeraldtree import ElementTree as ET
 
+from moin import current_app
 from moin.converters.link import ConverterExternOutput, xlink, ConverterItemRefs
 from moin.utils.iri import Iri
-
-import pytest
 
 
 @pytest.fixture
@@ -18,6 +19,7 @@ def conv():
     return ConverterExternOutput()
 
 
+@pytest.mark.usefixtures("_app_ctx")
 @pytest.mark.parametrize(
     "input_,output",
     (
@@ -26,17 +28,18 @@ def conv():
         ("wiki:///Test?mode=raw", "/Test?mode=raw"),
         ("wiki:///Test#anchor", "/Test#anchor"),
         ("wiki:///Test?mode=raw#anchor", "/Test?mode=raw#anchor"),
-        ("wiki://MoinMoin/Test", "http://moinmo.in/Test"),
+        ("wiki://MoinMoin/Test", "https://moinmo.in/Test"),
     ),
 )
-def test_wiki(app, conv, input_, output):
-    assert "MoinMoin" in app.cfg.interwiki_map
+def test_wiki(conv, input_, output):
+    assert "MoinMoin" in current_app.cfg.interwiki_map
 
     elem = ET.Element(None)
     conv.handle_wiki_links(elem, Iri(input_))
     assert elem.get(xlink.href) == output
 
 
+@pytest.mark.usefixtures("_req_ctx")
 @pytest.mark.parametrize(
     "input_,page,output",
     (
@@ -72,6 +75,7 @@ def test_wikiexternal(conv, input_, output):
     assert str(href) == output
 
 
+@pytest.mark.usefixtures("_app_ctx")
 @pytest.mark.parametrize(
     "tree_xml,links_expected,transclusions_expected,external_expected",
     (

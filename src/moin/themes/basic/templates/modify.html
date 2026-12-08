@@ -1,9 +1,9 @@
 {% extends theme("layout.html") %}
-{% import "forms.html" as forms %}
-{% import "utils.html" as utils %}
-{% from theme(form.meta_template) import basic_meta_editor %}
+{% import "forms.html" as forms with context %}
+{% import "utils.html" as utils with context %}
+{% from theme(form.meta_template) import basic_meta_editor with context %}
 {% import theme("itemviews.html") as itemviews with context %}
-{% import theme(form['content_form'].template) as content_template %}
+{% import theme(form['content_form'].template) as content_template with context %}
 {% set extra_head = content_template.extra_head %}
 {% if content_template.basic_data_editor is defined %}
     {% set data_editor = content_template.basic_data_editor %}
@@ -19,14 +19,19 @@
     {% endif %}
 {% endblock %}
 
-{% block views %}
+{% block header_itemviews %}
     {{ itemviews }}
 {% endblock %}
 
 {% block content %}
+    {%- if lock_duration -%}
+    <div id="moin-edit-lock-timeout-hint" class="hidden">
+        {{ _("Your edit lock will expire in 1 minute") }}
+    </div>
+    {%- endif %}
     <h1>{{ title }}</h1>
     <div id="moin-modify" class="moin-form">
-        <a class="btn btn-success" href="{{ url_for('.download_item', item_name=item_name, mimetype='application/x.moin.download') }}">
+        <a class="btn btn-success float-right" href="{{ url_for('.download_item', item_name=item_name, mimetype='application/x.moin.download') }}">
             <span class="fa fa-download"></span> {{ _('Download') }}
         </a>
         {{ gen.form.open(form, method='post', enctype='multipart/form-data') }}
@@ -37,13 +42,13 @@
                For *Draw content, hide submit button and form['comment'], since *Draw
                POSTs originate from their respective applets.
             #}
-            <ul class="nav nav-tabs moin-nav moin-shadow">
-                <li class="nav-item"><a class="nav-link active" href="#editor" data-toggle="tab">Edit Content</a></li>
-                <li class="nav-item"><a class="nav-link" href="#meta" data-toggle="tab">Edit Meta</a></li>
+            <ul class="nav nav-tabs moin-nav">
+                <li class="nav-item"><a class="nav-link active" href="#editor" data-bs-toggle="tab">Edit Content</a></li>
+                <li class="nav-item"><a class="nav-link" href="#meta" data-bs-toggle="tab">Edit Meta</a></li>
                 {% if user.may.admin(fqname) %}
-                    <li class="nav-item"><a class="nav-link" href="#acl" data-toggle="tab">Edit ACL</a></li>
+                    <li class="nav-item"><a class="nav-link" href="#acl" data-bs-toggle="tab">Edit ACL</a></li>
                 {% endif %}
-                <li class="nav-item"><a class="nav-link" href="#help" data-toggle="tab">Help</a></li>
+                <li class="nav-item"><a class="nav-link" href="#help" data-bs-toggle="tab">Help</a></li>
             </ul>
             <div class="tab-content">
                 <div class="tab-pane active" id="editor">
@@ -103,11 +108,15 @@
                     {{ gen.input(form['comment'], type="text", class="form-control") }}
                 </div>
                 <div class="submit-buttons">
-                    {{ gen.input(type='submit', id='moin-save-text-button', value=form.submit_label, class='moin-button moin-modify-submit') }}
+                    {{ gen.input(type='submit', id='moin-save-text-button', value=form.submit_label,
+                        class='moin-button moin-modify-submit') }}
+                    {% set disabled = {} if preview_supported else { 'disabled': 'disabled' } %}
                     {{ gen.input(type='submit', id='moin-preview-text-button', name='preview', value=form.preview_label,
-                        class='moin-button moin-modify-submit', onclick="$('#moin-modify').removeClass('moin-changed-input')",
+                        class='moin-button moin-modify-submit',
+                        title=warning, **disabled) }}
+                    {{ gen.input(type='submit', id='moin-cancel-text-button', name='cancel', value=form.cancel_label,
+                        class='moin-button moin-cancel',
                         title=warning) }}
-                    <button class="moin-button moin-cancel" type="button">{{ _("Cancel") }}</button>
                 </div>
             {% endif %}
 

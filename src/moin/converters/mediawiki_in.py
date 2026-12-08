@@ -3,11 +3,22 @@
 # Copyright: 2007 MoinMoin:ReimarBauer
 # Copyright: 2008-2010 MoinMoin:BastianBlank
 # Copyright: 2010 MoinMoin:DmitryAndreev
+# Copyright: 2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
 MoinMoin - MediaWiki input converter.
+
+Mediawiki syntax is documented at
+https://www.mediawiki.org/wiki/Help:Formatting
+
+Supported HTML tags are listed at
+https://www.mediawiki.org/wiki/Help:HTML_in_wikitext
 """
+
+from __future__ import annotations
+
+from typing import Any, Final, TYPE_CHECKING
 
 import re
 from html.entities import name2codepoint
@@ -16,22 +27,25 @@ from urllib.parse import urlencode
 
 from moin.constants.contenttypes import CHARSET
 from moin.constants.misc import URI_SCHEMES
+from moin.log import getLogger
 from moin.utils.iri import Iri
-from moin.utils.tree import moin_page, xlink
+from moin.utils.tree import moin_page, xinclude, xlink, xml
 from moin.utils.mime import Type, type_moin_document
 
 from . import default_registry
 from ._args import Arguments
 from ._wiki_macro import ConverterMacro
-from ._util import decode_data, normalize_split_text, _Iter, _Stack
+from ._util import decode_data, normalize_split_text, _Iter
 
-from moin import log
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 class _TableArguments:
-    rules = r"""
+    rules: Final = r"""
     (?:
         (?P<arg>
             (?:
@@ -52,9 +66,9 @@ class _TableArguments:
         )
     )
     """
-    _re = re.compile(rules, re.X)
+    _re: Final = re.compile(rules, re.X)
 
-    map_keys = {"colspan": "number-columns-spanned", "rowspan": "number-rows-spanned"}
+    map_keys: Final = {"colspan": "number-columns-spanned", "rowspan": "number-rows-spanned"}
 
     def arg_repl(self, args, arg, key=None, value_u=None, value_q1=None, value_q2=None):
         key = self.map_keys.get(key, key)
@@ -81,11 +95,12 @@ class _TableArguments:
 
 
 class Converter(ConverterMacro):
-    @classmethod
-    def factory(cls, input, output, **kw):
-        return cls()
 
-    def __call__(self, data, contenttype=None, arguments=None):
+    @classmethod
+    def factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
+
+    def __call__(self, data: Any, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
         text = decode_data(data, contenttype)
         content = normalize_split_text(text)
         iter_content = _Iter(content)
@@ -95,7 +110,7 @@ class Converter(ConverterMacro):
 
         return root
 
-    block_head = r"""
+    block_head: Final = r"""
         (?P<head>
             ^
             \s*
@@ -116,19 +131,19 @@ class Converter(ConverterMacro):
         element = moin_page.h(attrib=attrib, children=[head_text])
         stack.top_append(element)
 
-    block_line = r"(?P<line> ^ \s* $ )"
+    block_line: Final = r"(?P<line> ^ \s* $ )"
     # empty line that separates paragraphs
 
     def block_line_repl(self, _iter_content, stack, line):
         stack.clear()
 
-    block_separator = r"(?P<separator> ^ \s* -{4,} \s* $ )"
+    block_separator: Final = r"(?P<separator> ^ \s* -{4,} \s* $ )"
 
     def block_separator_repl(self, _iter_content, stack, separator):
         stack.clear()
         stack.top_append(moin_page.separator())
 
-    block_table = r"""
+    block_table: Final = r"""
         ^
         (?P<table>
             \{\|
@@ -138,7 +153,7 @@ class Converter(ConverterMacro):
         $
     """
 
-    table_end = r"""
+    table_end: Final = r"""
         ^
         (?P<table_end>
         \|\}
@@ -182,7 +197,7 @@ class Converter(ConverterMacro):
                 element = moin_page.table_row()
                 stack.push(element)
             cells = m.group("cells")
-            if cells:
+            if cells is not None:
                 cells = cells.split("||")
                 for cell in cells:
                     if stack.top_check("table-cell"):
@@ -205,11 +220,11 @@ class Converter(ConverterMacro):
                     preprocessor_status = self.preprocessor.pop()
             elif m.group("text"):
                 self.preprocessor.push(preprocessor_status)
-                self.parse_inline("\n{}".format(m.group("text")), stack, self.inline_re)
+                self.parse_inline(f"\n{m.group('text')}", stack, self.inline_re)
                 preprocessor_status = self.preprocessor.pop()
         stack.pop_name("table")
 
-    block_text = r"(?P<text> .+ )"
+    block_text: Final = r"(?P<text> .+ )"
 
     def block_text_repl(self, _iter_content, stack, text):
         if stack.top_check("table", "table-body", "list"):
@@ -223,7 +238,7 @@ class Converter(ConverterMacro):
             stack.top_append("\n")
         self.parse_inline(text, stack, self.inline_re)
 
-    indent = r"""
+    indent: Final = r"""
         ^
         (?P<indent> [*#:]* )
         (?P<list_begin>
@@ -260,9 +275,8 @@ class Converter(ConverterMacro):
                 if is_list:
                     iter_content.push(line)
                     return
-                else:
-                    yield line
-                    break
+                yield line
+                break
 
             if match.group("indent"):
                 new_level = len(match.group("indent"))
@@ -329,7 +343,7 @@ class Converter(ConverterMacro):
             if list_definition:
                 element_label = moin_page.list_item_label()
                 stack.top_append(element_label)
-                new_stack = _Stack(element_label, iter_content=iter_content)
+                new_stack = self.make_stack(element_label, iter_content=iter_content)
                 # TODO: definition list doesn't work,
                 #       if definition of the term on the next line
                 splited_text = text.split(":")
@@ -342,7 +356,7 @@ class Converter(ConverterMacro):
             element_body.level, element_body.type = level, type
 
             stack.push(element_body)
-            new_stack = _Stack(element_body, iter_content=iter_content)
+            new_stack = self.make_stack(element_body, iter_content=iter_content)
         else:
             new_stack = stack
             level = 0
@@ -357,7 +371,7 @@ class Converter(ConverterMacro):
                 it = iter_content
             self._apply(match, "block", it, new_stack)
 
-    inline_comment = r"""
+    inline_comment: Final = r"""
         (?P<comment>
             (?P<comment_begin>
                 (^|(?<=\s))
@@ -374,10 +388,10 @@ class Converter(ConverterMacro):
     """
 
     def inline_comment_repl(self, stack, comment, comment_begin=None, comment_end=None):
-        # TODO
+        # TODO implement inline comment conversion
         pass
 
-    inline_emphstrong = r"""
+    inline_emphstrong: Final = r"""
         (?P<emphstrong>
             '{2,6}
             (?=
@@ -421,7 +435,7 @@ class Converter(ConverterMacro):
             else:
                 stack.push(moin_page.emphasis())
 
-    inline_entity = r"""
+    inline_entity: Final = r"""
         (?P<entity>
             &
             (?:
@@ -449,7 +463,7 @@ class Converter(ConverterMacro):
             c = chr(name2codepoint.get(entity[1:-1], 0xFFFE))
         stack.top_append(c)
 
-    inline_blockquote = r"""
+    inline_blockquote: Final = r"""
         (?P<blockquote>
             (?P<blockquote_begin>
             \<blockquote.*?\>
@@ -467,7 +481,7 @@ class Converter(ConverterMacro):
         elif blockquote_end is not None:
             stack.pop()
 
-    inline_footnote = r"""
+    inline_footnote: Final = r"""
         (?P<footnote>
             (?P<footnote_begin>
             \<ref.*?\>
@@ -482,15 +496,28 @@ class Converter(ConverterMacro):
     def inline_footnote_repl(
         self, stack, footnote, footnote_begin=None, footnote_text=None, footnote_end=None, footnote_start=None
     ):
-        # stack.top_check('emphasis'):
-        if footnote_begin is not None:
-            stack.push(moin_page.note(attrib={moin_page.note_class: "footnote"}))
-            stack.push(moin_page.note_body())
+        if footnote.startswith("<references"):
+            # custom placement (https://www.mediawiki.org/wiki/Help:Cite)
+            stack.top_append(moin_page.note())
+        elif footnote_begin is not None:
+            # extract ID (e.g. 'fn3' from '<ref name="fn3">')
+            arguments = _TableArguments()(footnote_begin)  # '_TableArguments' works also for XML-style attributes
+            if footnote_begin.endswith("/>"):  # empty tag -> additional reference to footnote with ID
+                attrib = {}
+                if "name" in arguments:
+                    attrib[xlink.href] = Iri(fragment=arguments["name"])
+                stack.top_append(moin_page.noteref(attrib=attrib))
+            else:
+                attrib = {moin_page.note_class: "footnote"}
+                if "name" in arguments:
+                    attrib[xml.id] = arguments["name"]
+                stack.push(moin_page.note(attrib=attrib))
+                stack.push(moin_page.p())
         elif footnote_end is not None:
             stack.pop()
             stack.pop()
 
-    inline_strike = r"""
+    inline_strike: Final = r"""
         (?P<strike>
            \<s\>
            |
@@ -504,7 +531,7 @@ class Converter(ConverterMacro):
         else:
             stack.pop()
 
-    inline_delete = r"""
+    inline_delete: Final = r"""
         (?P<delete>
            \<del\>
            |
@@ -518,7 +545,7 @@ class Converter(ConverterMacro):
         else:
             stack.pop()
 
-    inline_subscript = r"""
+    inline_subscript: Final = r"""
         (?P<subscript>
             <sub>
             (?P<subscript_text> .*? )
@@ -527,11 +554,10 @@ class Converter(ConverterMacro):
     """
 
     def inline_subscript_repl(self, stack, subscript, subscript_text):
-        attrib = {moin_page.baseline_shift: "sub"}
-        elem = moin_page.span(attrib=attrib, children=[subscript_text])
+        elem = moin_page.sub(children=[subscript_text])
         stack.top_append(elem)
 
-    inline_superscript = r"""
+    inline_superscript: Final = r"""
         (?P<superscript>
             <sup>
             (?P<superscript_text> .*? )
@@ -540,11 +566,10 @@ class Converter(ConverterMacro):
     """
 
     def inline_superscript_repl(self, stack, superscript, superscript_text):
-        attrib = {moin_page.baseline_shift: "super"}
-        elem = moin_page.span(attrib=attrib, children=[superscript_text])
+        elem = moin_page.sup(children=[superscript_text])
         stack.top_append(elem)
 
-    inline_underline = r"""
+    inline_underline: Final = r"""
         (?P<underline>
             \<u\>
             |
@@ -558,7 +583,7 @@ class Converter(ConverterMacro):
         else:
             stack.pop()
 
-    inline_insert = r"""
+    inline_insert: Final = r"""
         (?P<insert>
             \<ins\>
             |
@@ -572,7 +597,7 @@ class Converter(ConverterMacro):
         else:
             stack.pop()
 
-    inline_link = r"""
+    inline_link: Final = r"""
         (?P<link>
             \[\[
             \s*
@@ -608,9 +633,7 @@ class Converter(ConverterMacro):
             \s*
             \]
         )
-    """ % dict(
-        uri_schemes="|".join(URI_SCHEMES)
-    )
+    """ % dict(uri_schemes="|".join(URI_SCHEMES))
 
     def parse_args(self, input):
         """
@@ -618,7 +641,7 @@ class Converter(ConverterMacro):
         being that mediawiki breaks on pipes whereas the default parser breaks on spaces. Apart from that
         this parser also supports a few extra characters such as "<, >, ., /", mostly for URL linking.
 
-        :param input: can be like a|b|c=f|something else caption|g='long caption'|link=http://google.com
+        :param input: can be like a|b|c=f|something else caption|g='long caption'|link=https://google.com
         :returns: Arguments instance
         """
         parse_rules = r"""
@@ -666,6 +689,7 @@ class Converter(ConverterMacro):
             target = Iri(scheme="wiki.local", path=path, query=query, fragment=fragment)
             text = link_item
         else:
+            # local file link?
             if link_url and len(link_url.split(":")) > 0 and link_url.split(":")[0] == "File":
                 object_item = ":".join(link_url.split(":")[1:])
                 args = parsed_args.keyword
@@ -682,10 +706,9 @@ class Converter(ConverterMacro):
 
                 if not link_text:
                     link_text = text
-                attrib = {xlink.href: target}
-                attrib[moin_page.alt] = link_text
 
-                element = moin_page.object(attrib)
+                element = xinclude.include({xinclude.href: target, moin_page.alt: link_text})
+
                 stack.push(element)
                 if link_text:
                     self.preprocessor.push()
@@ -695,6 +718,7 @@ class Converter(ConverterMacro):
                     stack.top_append(text)
                 stack.pop()
                 return
+
             target = Iri(scheme="wiki.local", path=link_url)
             text = link_url
         if external_link_url:
@@ -710,7 +734,7 @@ class Converter(ConverterMacro):
             stack.top_append(text)
         stack.pop()
 
-    inline_breakline = r"""
+    inline_breakline: Final = r"""
         (?P<breakline>
             \<br\ \/\>
         )
@@ -719,14 +743,14 @@ class Converter(ConverterMacro):
     def inline_breakline_repl(self, stack, breakline):
         stack.top_append(moin_page.line_break())
 
-    inline_nowiki = r"""
+    inline_nowiki: Final = r"""
         (?P<nowiki>
             <nowiki>
             (?P<nowiki_text> .*? )
             </nowiki>
             |
             <pre>
-            (?P<nowiki_text_pre> .*? )
+            (?P<nowiki_text_pre> [\s\S]*? )
             </pre>
             |
             <code>
@@ -753,24 +777,22 @@ class Converter(ConverterMacro):
 
         if nowiki_text is not None:
             text = nowiki_text
-            stack.top_append(moin_page.code(children=[text]))
+            stack.top_append(moin_page.literal(children=[text]))
         elif nowiki_text_code is not None:
             text = nowiki_text_code
             stack.top_append(moin_page.code(children=[text]))
         elif nowiki_text_tt is not None:
             text = nowiki_text_tt
-            stack.top_append(moin_page.code(children=[text]))
+            stack.top_append(moin_page.literal(children=[text]))
         # Remove empty backtick nowiki samples
         elif nowiki_text_pre:
             # TODO: pre_args parsing
             text = nowiki_text_pre
             stack.top_append(moin_page.blockcode(children=[text]))
-        else:
-            return
 
     table = block_table
 
-    tablerow = r"""
+    tablerow: Final = r"""
         ^
         [|!]
         (?P<tablerow>
@@ -794,9 +816,9 @@ class Converter(ConverterMacro):
         # block_nowiki,
         block_text,
     )
-    block_re = re.compile("|".join(block), re.X | re.U | re.M)
+    block_re: Final = re.compile("|".join(block), re.X | re.U | re.M)
 
-    indent_re = re.compile(indent, re.X)
+    indent_re: Final = re.compile(indent, re.X)
 
     inline = (
         inline_link,
@@ -817,25 +839,25 @@ class Converter(ConverterMacro):
         inline_insert,
         inline_entity,
     )
-    inline_re = re.compile("|".join(inline), re.X | re.U)
+    inline_re: Final = re.compile("|".join(inline), re.X | re.U)
 
-    inlinedesc = (
+    inlinedesc: Final = (
         # inline_macro,
         inline_breakline,
         inline_nowiki,
         inline_emphstrong,
     )
-    inlinedesc_re = re.compile("|".join(inlinedesc), re.X | re.U)
+    inlinedesc_re: Final = re.compile("|".join(inlinedesc), re.X | re.U)
 
     # Nowiki end
     # nowiki_end_re = re.compile(nowiki_end, re.X)
 
     # Table
-    table_re = re.compile(table, re.X | re.U)
-    table_end_re = re.compile(table_end, re.X)
+    table_re: Final = re.compile(table, re.X | re.U)
+    table_end_re: Final = re.compile(table_end, re.X)
 
     # Table row
-    tablerow_re = re.compile(tablerow, re.X | re.U)
+    tablerow_re: Final = re.compile(tablerow, re.X | re.U)
 
     class Mediawiki_preprocessor:
 
@@ -846,11 +868,13 @@ class Converter(ConverterMacro):
                 self.text = [text]
                 self.status = status
 
-        all_tags = ["br", "blockquote" "del", "pre", "code", "tt", "nowiki", "ref", "s", "sub", "sup"]
+        FIRST_TAG_RE = re.compile(r"(.*?)(<.*>.*)?$")
+        TAG_W_REMAINDER_RE = re.compile(r"<\s*([^>]*)>(?:(.*?)(<[^>]*>.*)|(.*))")
+        SELF_CLOSING_TAG_RE = re.compile(r".*/\s*$")
 
-        nowiki_tags = ["pre", "code", "tt", "nowiki"]
-
-        block_tags = ["blockquote"]
+        all_tags: Final = ["br", "blockquote", "del", "pre", "code", "tt", "nowiki", "ref", "s", "sub", "sup"]
+        nowiki_tags: Final = ["pre", "code", "tt", "nowiki"]
+        block_tags: Final = ["blockquote"]
 
         def __init__(self):
             self.opened_tags = []
@@ -858,111 +882,110 @@ class Converter(ConverterMacro):
             self.nowiki_tag = ""
             self._stack = []
 
-        def push(self, status=[]):
+        def push(self, opened_tags=None):
             self._stack.append(self.opened_tags)
-            self.opened_tags = status
-            if self.opened_tags:
-                if self.opened_tags[-1].tag_name in self.nowiki_tags:
-                    self.nowiki = True
-                    self.nowiki_tag = self.opened_tags[-1].tag_name
-                else:
-                    self.nowiki = False
-                    self.nowiki_tag = ""
+            self.opened_tags = opened_tags or []
+            self._update_nowiki_state()
 
         def pop(self):
-            if len(self._stack):
+            if self._stack:
                 self.opened_tags = self._stack.pop()
             else:
                 self.opened_tags = []
-            if self.opened_tags:
-                if self.opened_tags[-1].tag_name in self.nowiki_tags:
-                    self.nowiki = True
-                    self.nowiki_tag = self.opened_tags[-1].tag_name
-                else:
-                    self.nowiki = False
-                    self.nowiki_tag = ""
+            self._update_nowiki_state()
             return self.opened_tags
+
+        def _update_nowiki_state(self):
+            if self.opened_tags:
+                tag_name = self.opened_tags[-1].tag_name
+                self.nowiki = tag_name in self.nowiki_tags
+                self.nowiki_tag = tag_name if self.nowiki else ""
+            else:
+                self.nowiki = False
+                self.nowiki_tag = ""
 
         def __call__(self, line, tags=[]):
             tags = tags or self.opened_tags
-            match = re.match(r"(.*?)(<.*>.*)|(.*)", line)
-            if match:
-                pre_text = match.group(1) or match.group(3)
-                # text may be None
-                if pre_text:
-                    if len(tags):
+            match = self.FIRST_TAG_RE.match(line)
+            pre_text = match.group(1)  # text before first tag or full line if no tag
+            next_text = match.group(2)  # remaining text beginning with the tag or None
+            post_line = []
+
+            if pre_text:
+                if tags:
+                    if self.nowiki_tag == "pre":
+                        tags[-1].text.append(pre_text + "\n")
+                    else:
                         tags[-1].text.append(pre_text)
-                        post_line = []
-                    else:
-                        post_line = [pre_text]
                 else:
-                    post_line = []
-                next_text = match.group(2)
-                while next_text:
-                    match = re.match(r"<\s*([^>]*)>(?:(.*?)(<[^>]*>.*)|(.*))", next_text)
-                    if match:
-                        tag = match.group(1)
-                        next_text = match.group(3)
-                        text = match.group(2) or match.group(4)
-                        if not text:
-                            text = ""
-                        tag_match = re.match(r"/\s*(.*)", tag)
-                        status = not tag_match
-                        if tag_match:
-                            tag_name = tag_match.group(1).split(" ")[0]
-                        else:
-                            tag_name = tag.split(" ")[0]
-                        if (
-                            tag_name not in self.all_tags
-                            or re.match(r".*/\s*$", tag)
-                            or self.nowiki
-                            and (status or tag_name != self.nowiki_tag)
-                        ):
-                            if not len(tags):
-                                post_line.append(f"<{tag}>")
-                                post_line.append(text)
-                            else:
-                                tags[-1].text.append(f"<{tag}>")
-                                tags[-1].text.append(text)
-                        else:
-                            if not status:
-                                if self.nowiki:
-                                    if tag_name == self.nowiki_tag:
-                                        self.nowiki_tag = ""
-                                        self.nowiki = False
-                                if tag_name in [t.tag_name for t in tags]:
-                                    open_tags = []
-                                    tmp_line = ""
-                                    close_tag = self.Preprocessor_tag()
-                                    while tag_name != close_tag.tag_name:
-                                        close_tag = tags.pop()
-                                        tmp_line = "<{}>{}{}</{}>".format(
-                                            close_tag.tag, "".join(close_tag.text), tmp_line, close_tag.tag_name
-                                        )
-                                        if not len(tags):
-                                            post_line.append(tmp_line)
-                                        else:
-                                            tags[-1].text.append(tmp_line)
-                                        open_tags.append(close_tag)
-                                    open_tags = open_tags[:-1]
-                                    if not len(tags):
-                                        post_line.append(text)
-                                    else:
-                                        tags[-1].text.append(text)
-                                    if open_tags:
-                                        for t in open_tags[:-1].reverse():
-                                            t.text = ""
-                                            tags.append(t)
-                            else:
-                                if tag_name in self.nowiki_tags:
-                                    self.nowiki = True
-                                    self.nowiki_tag = tag_name
-                                tags.append(self.Preprocessor_tag(tag_name, text, tag))
+                    post_line.append(pre_text)
+
+            while next_text:
+                match = self.TAG_W_REMAINDER_RE.match(next_text)
+                if match:
+                    raw_tag = match.group(1)  # tag contents
+                    next_text = match.group(3)  # next tag and remainder
+                    text = match.group(2) or match.group(4)  # text between tags or remaining text if no tags
+                    if not text:
+                        text = ""
+
+                    is_opening_tag = not raw_tag.startswith("/")
+                    if is_opening_tag:
+                        tag_name = raw_tag.split(" ")[0]
                     else:
-                        post_line.append(next_text)
-                        break
-                return "".join(post_line)
-            self.opened_tags = tags
+                        tag_name = raw_tag[1:].strip().split(" ")[0]
+
+                    # tag should be treated as literal text if unsupported tag, self-closing tag or inside nowiki
+                    if (
+                        tag_name not in self.all_tags
+                        or self.SELF_CLOSING_TAG_RE.match(raw_tag)
+                        or (self.nowiki and (is_opening_tag or tag_name != self.nowiki_tag))
+                    ):
+                        if not tags:
+                            post_line.append(f"<{raw_tag}>")
+                            post_line.append(text)
+                        else:
+                            tags[-1].text.append(f"<{raw_tag}>")
+                            tags[-1].text.append(text)
+                    else:
+                        if is_opening_tag:
+                            if tag_name in self.nowiki_tags:
+                                self.nowiki = True
+                                self.nowiki_tag = tag_name
+                            tags.append(self.Preprocessor_tag(tag_name, text, raw_tag))
+                        else:  # is closing tag
+                            if self.nowiki:
+                                if tag_name == self.nowiki_tag:
+                                    self.nowiki_tag = ""
+                                    self.nowiki = False
+                            # if matching tag in stack: auto-close everything above
+                            if tag_name in [t.tag_name for t in tags]:
+                                open_tags = []
+                                tmp_line = ""
+                                close_tag = self.Preprocessor_tag()
+                                while tag_name != close_tag.tag_name:
+                                    close_tag = tags.pop()
+                                    tmp_line = (
+                                        f"<{close_tag.tag}>{''.join(close_tag.text)}{tmp_line}</{close_tag.tag_name}>"
+                                    )
+                                    if not tags:
+                                        post_line.append(tmp_line)
+                                    else:
+                                        tags[-1].text.append(tmp_line)
+                                    open_tags.append(close_tag)
+                                open_tags = open_tags[:-1]
+                                if not tags:
+                                    post_line.append(text)
+                                else:
+                                    tags[-1].text.append(text)
+                                if open_tags:  # re-open temporarily closed nested tags
+                                    for t in reversed(open_tags):
+                                        t.text = ""
+                                        tags.append(t)
+                else:  # all tags processed, append remainder unchanged
+                    post_line.append(next_text)
+                    break
+            return "".join(post_line)
 
     def _apply(self, match, prefix, *args):
         """
@@ -970,10 +993,11 @@ class Converter(ConverterMacro):
         """
         data = {str(k): v for k, v in match.groupdict().items() if v is not None}
         func = f"{prefix}_{match.lastgroup}_repl"
-        # logging.debug("calling %s(%r, %r)" % (func, args, data))
+        # logger.debug("calling %s(%r, %r)" % (func, args, data))
         getattr(self, func)(*args, **data)
 
     def parse_block(self, iter_content, arguments):
+        """parse the whole document"""
         attrib = {}
         if arguments:
             for key, value in arguments.keyword.items():
@@ -984,7 +1008,7 @@ class Converter(ConverterMacro):
 
         body = moin_page.body(attrib=attrib)
 
-        stack = _Stack(body, iter_content=iter_content)
+        stack = self.make_stack(body, iter_content=iter_content)
 
         for line in iter_content:
             match = self.indent_re.match(line)

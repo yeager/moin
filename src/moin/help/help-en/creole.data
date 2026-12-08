@@ -2,7 +2,8 @@
 
 <<TableOfContents>>
 
-**Creole** is a wiki markup language that has a goal of becoming a common wiki syntax that will enable better exchange of content between different wiki engines.
+[[https://en.wikipedia.org/wiki/Creole_(markup)|**Creole**]] is a wiki markup language that has a goal of becoming a common wiki syntax that will enable better exchange of content between different wiki engines.
+Development stalled around 2007.
 
 This page introduces you to the most important elements of the creole syntax. Under each heading within a shaded box is the verbatim markup followed by the output as rendered by the wiki engine. The display of some of the features depends upon your wiki configuration and choice of theme.
 
@@ -59,7 +60,7 @@ The declaration for a link looks like:
 
 === Internal Links ===
 
-Within MoinWiki and Creole syntax: 
+Within MoinWiki and Creole syntax:
  * a simple link like `[[Home]]` links to an item in the default namespace
  * a relative link like `../Home` links to a sibling in the current namespace
  * a link that begins with a namespace like `[[users/Home]]` links to the Home item in the target namespace
@@ -128,16 +129,16 @@ Creole syntax does not provide a means to position or resize images.
 {{{
 # {{help-common/logo.png}}
 # {{help-common/logo.svg|my svg}}
-# {{http://static.moinmo.in/logos/moinmoin.png}}
-# {{http://www.xkcd.com/}}
+# {{https://static.moinmo.in/logos/moinmoin.png}}
+# {{https://www.xkcd.com/}}
 }}}
 
 **Result:**
 
 # {{help-common/logo.png}}
 # {{help-common/logo.svg|my svg}}
-# {{http://static.moinmo.in/logos/moinmoin.png}}
-# {{http://www.xkcd.com/}}
+# {{https://static.moinmo.in/logos/moinmoin.png}}
+# {{https://www.xkcd.com/}}
 
 
 === Avoid or Limit Automatic Linking ===

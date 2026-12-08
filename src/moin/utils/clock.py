@@ -7,13 +7,15 @@
 MoinMoin - clock utilities.
 """
 
+from __future__ import annotations
 
 import time
+
+from typing import ParamSpec, TypeVar
+from collections.abc import Callable
 from functools import wraps, partial
 
-from flask import g as flaskg
-
-from moin import log
+from moin import flaskg, log
 
 logging = log.getLogger(__name__)
 
@@ -44,23 +46,48 @@ class Clock:
 
     def stop(self, timer, comment=""):
         if timer in self.timers:
-            value = time.time() - self.timers[timer].pop()
+            value = time.time() - self.timers[timer].pop(0)
             logging.debug(f"timer {timer}({len(self.timers[timer])}): {value * 1000:.2f}ms {comment}")
             if not self.timers[timer]:
                 del self.timers[timer]
             return value
+
+    def delta(self, timer):
+        times = self.timers.get(timer)
+        return time.time() - times[0] if times is not None else None
+
+    def timeit(self, timer, comment=""):
+
+        class TimeIt:
+            def __init__(self, clock, timer, comment):
+                self.clock = clock
+                self.timer = timer
+                self.comment = comment
+
+            def __enter__(self):
+                self.clock.start(self.timer)
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                self.clock.stop(self.timer, self.comment)
+
+        return TimeIt(self, timer, comment)
 
     def __del__(self):
         if self.timers:
             logging.warning(f"These timers have not been stopped: {', '.join(self.timers.keys())}")
 
 
-def add_timing(f, name=None):
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def add_timing(f: Callable[P, R], name: str | None = None) -> Callable[P, R]:
     if name is None:
         name = f.__name__
 
     @wraps(f)
-    def wrapper(*args, **kw):
+    def wrapper(*args: P.args, **kw: P.kwargs) -> R:
         flaskg.clock.start(name)
         retval = f(*args, **kw)
         flaskg.clock.stop(name)
@@ -69,5 +96,5 @@ def add_timing(f, name=None):
     return wrapper
 
 
-def timed(name=None):
+def timed(name: str | None = None):
     return partial(add_timing, name=name)

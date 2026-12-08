@@ -1,7 +1,7 @@
 {% extends theme("base.html") %}
 
-{% import "snippets.html" as snippets with context %}
 {% import "utils.html" as utils with context %}
+{% import "snippets.html" as snippets with context %}
 
 {% set logo = snippets.logo() %}
 {% set before_header = snippets.before_header() %}
@@ -119,9 +119,9 @@
 
             <div class="container-fluid d-flex flex-column">
                 {{ before_header }}
-                <nav class="navbar moin-navbar-inverse">
+                <nav class="navbar moin-navbar-inverse px-3">
 
-                    <div class="col-md-3 col-sm-5 col-xs-8">
+                    <div class="col-md-3 col-sm-5 col-8">
                         <div class="moin-navbar-header">
 
                             <button type="button" id="hideshowsidebar" class="navbar-toggle">
@@ -139,7 +139,7 @@
                         </div>
                     </div>
 
-                    <div class="col-md-6 col-sm-4 col-xs-4 moin-loginsettings">
+                    <div class="col-md-6 col-sm-4 col-4 moin-loginsettings">
                         <div class="moin-navbar-user">
                             <ul class="nav navbar-nav moin-pull-right">
                                 {% if user.valid -%}
@@ -184,6 +184,7 @@
                 {{ after_header }}
                 {{ utils.breadcrumbs(theme_supp.path_breadcrumbs, title_name) }}
 
+                {# Note: dump_html.py might require adaptation when modifying the following line #}
                 <div class="moin-content flex-row" role="main">
                     {# id -> moin-flash is used to add special alerts for ex. for changes to User Settings via JS, see common.js #}
                     <div id="moin-flash">
@@ -195,7 +196,7 @@
                         {% endfor %}
                     </div>
 
-                    {% block views %}
+                    {% block header_itemviews %}
                     {% endblock %}
 
                     {% set content_id = self.local_panel and 'moin-content' or 'moin-content-no-panel' %}
@@ -210,7 +211,7 @@
 
                 {% block footer %}
                     <footer class="navbar moin-footer">
-                        {% block footer_hr %}<hr/>{% endblock %}
+                        {% block footer_hr %}<hr>{% endblock %}
                         {% block footer_meta %}{% endblock %}
                         <div id="moin-credits-container">
                             {{ credits }}
@@ -230,6 +231,6 @@
 
 {% block body_scripts %}
     {{ super() }}
-    <script src="{{ url_for('serve.files', name='bootstrap', filename='js/bootstrap.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/basic.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/bootstrap.min.js') }}" {{ utils.nonce() }}></script>
+    <script src="{{ url_for('static', filename='js/basic.js') }}" {{ utils.nonce() }}></script>
 {% endblock %}

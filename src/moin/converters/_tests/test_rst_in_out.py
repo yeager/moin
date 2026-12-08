@@ -12,14 +12,14 @@ import pytest
 from emeraldtree import ElementTree as ET
 
 try:
-    from flask import g as flaskg
+    from moin import flaskg
 except ImportError:
     # in case converters become an independent package
     flaskg = None
 
 from . import serialize, XMLNS_RE, TAGSTART_RE
 
-from moin.utils.tree import moin_page, xlink, xinclude, html
+from moin.utils.tree import html, moin_page, xinclude, xlink, xml
 
 from moin.converters.rst_in import Converter as conv_in
 from moin.converters.rst_out import Converter as conv_out
@@ -30,16 +30,12 @@ pytest.importorskip("docutils")  # noqa
 
 class TestConverter:
 
-    input_namespaces = 'xmlns="{}" xmlns:page="{}" xmlns:xlink="{}" xmlns:xinclude="{}" xmlns:html="{}"'.format(
-        moin_page.namespace, moin_page.namespace, xlink.namespace, xinclude.namespace, html.namespace
+    input_namespaces = (
+        f'xmlns="{moin_page}" xmlns:page="{moin_page}" xmlns:xlink="{xlink}"'
+        f' xmlns:xinclude="{xinclude}" xmlns:xml="{xml}" xmlns:html="{html}"'
     )
 
-    namespaces = {
-        moin_page.namespace: "page",
-        xlink.namespace: "xlink",
-        xinclude.namespace: "xinclude",
-        html.namespace: "html",
-    }
+    namespaces = {html: "html", moin_page: "page", xinclude: "xinclude", xlink: "xlink", xml: "xml"}
     input_re = TAGSTART_RE
     output_re = XMLNS_RE
 
@@ -50,14 +46,14 @@ class TestConverter:
     data = [
         # output is not identical to input, but HTML out display is the same
         (
-            "=====\nTitle\n=====\n\nSubTitle\n========\n\nSection\n-------\n",
-            "\n=====\nTitle\n=====\n\nSubTitle\n========\n\nSection\n=======\n",
+            "\n=====\nTitle\n=====\n\nSubTitle\n========\n\nSection\n-------\n",
+            "\n=====\nTitle\n=====\n\nSubTitle\n^^^^^^^^\n\nSection\n=======\n",
         ),
         (
             "para\n\n=======\nSection\n=======\n\nSubsection\n==========\n\nSubsubection\n------------\n",
             "para\n\nSection\n=======\n\nSubsection\n----------\n\nSubsubection\n************\n",
         ),
-        # output identical to input
+        # output identical to input (no subsection as 2nd adornment style is not unique)
         (
             "\n==\nH1\n==\n\nH2\n==\n\nH3\n--\n\nH4\n**\n\nH5\n::\n\nH6\n++\n\nH2a\n===\n",
             "\n==\nH1\n==\n\nH2\n==\n\nH3\n--\n\nH4\n**\n\nH5\n::\n\nH6\n++\n\nH2a\n===\n",
@@ -117,23 +113,23 @@ class TestConverter:
         self.do(input, output)
 
     data = [
-        # examples taken from http://docutils.sourceforge.net/docs/user/rst/quickref.html#explicit-markup
+        # examples taken from https://docutils.sourceforge.net/docs/user/rst/quickref.html#explicit-markup
         # output is not identical to input, but HTML out display is the same
         (
-            "External hyperlinks, like Python_.\n\n.. _Python: http://www.python.org/",
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
+            "External hyperlinks, like Python_.\n\n.. _Python: https://www.python.org/",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
         ),
         (
-            "External hyperlinks, like `Python <http://www.python.org/>`_.",
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
+            "External hyperlinks, like `Python <https://www.python.org/>`_.",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
         ),
         (
             "Internal crossreferences, like example_.\n\n.. _example:\n\nThis is an example crossreference target.",
             "Internal crossreferences, like `example`_.\n\n.. _example:\n\nThis is an example crossreference target.\n",
         ),
         (
-            "Python_ is `my favourite programming language`__.\n\n.. _Python: http://www.python.org/\n\n__ Python_",
-            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: http://www.python.org/\n\n.. _my favourite programming language: http://www.python.org/\n\n",
+            "Python_ is `my favourite programming language`__.\n\n.. _Python: https://www.python.org/\n\n__ Python_",
+            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: https://www.python.org/\n\n.. _my favourite programming language: https://www.python.org/\n\n",
         ),
         (
             "Titles are targets, too \n======================= \nImplict references, like `Titles are targets, too`_.",
@@ -141,20 +137,20 @@ class TestConverter:
         ),
         # output is same as input
         (
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
         ),
         (
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
-            "External hyperlinks, like `Python`_.\n\n\n.. _Python: http://www.python.org/\n\n",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
+            "External hyperlinks, like `Python`_.\n\n\n.. _Python: https://www.python.org/\n\n",
         ),
         (
             "Internal crossreferences, like `example`_.\n\n.. _example:\n\nThis is an example crossreference target.\n",
             "Internal crossreferences, like `example`_.\n\n.. _example:\n\nThis is an example crossreference target.\n",
         ),
         (
-            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: http://www.python.org/\n\n.. _my favourite programming language: http://www.python.org/\n\n",
-            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: http://www.python.org/\n\n.. _my favourite programming language: http://www.python.org/\n\n",
+            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: https://www.python.org/\n\n.. _my favourite programming language: https://www.python.org/\n\n",
+            "`Python`_ is `my favourite programming language`_.\n\n\n.. _Python: https://www.python.org/\n\n.. _my favourite programming language: https://www.python.org/\n\n",
         ),
         (
             "\n=======================\nTitles are targets, too\n=======================\n\nImplict references, like `Titles are targets, too`_.\n",

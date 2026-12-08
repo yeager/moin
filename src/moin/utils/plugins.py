@@ -10,15 +10,21 @@
 MoinMoin - Plugin loader.
 """
 
+from __future__ import annotations
+
+from typing import Generator, TYPE_CHECKING
 
 import os
 import sys
-import importlib
+import importlib.util
 import hashlib
 
 from moin import error
 from moin.utils import pysupport
 from moin.utils.mimetype import MimeType
+
+if TYPE_CHECKING:
+    from moin.config import WikiConfigProtocol
 
 
 class PluginError(Exception):
@@ -33,7 +39,7 @@ class PluginAttributeError(PluginError):
     """Raised when a plugin does not contain an attribute."""
 
 
-def importPlugin(cfg, kind, name, function="execute"):
+def importPlugin(cfg: WikiConfigProtocol, kind: str, name: str, function="execute"):
     """Import a wiki or built-in plugin.
 
     Returns the <function> attribute from a plugin module <name>.
@@ -62,7 +68,7 @@ def importPlugin(cfg, kind, name, function="execute"):
         return importBuiltinPlugin(kind, name, function)
 
 
-def importWikiPlugin(cfg, kind, name, function="execute"):
+def importWikiPlugin(cfg: WikiConfigProtocol, kind: str, name: str, function="execute"):
     """Import plugin from the wiki data directory
 
     See importPlugin docstring.
@@ -75,7 +81,7 @@ def importWikiPlugin(cfg, kind, name, function="execute"):
     return importNameFromPlugin(moduleName, function)
 
 
-def importBuiltinPlugin(kind, name, function="execute"):
+def importBuiltinPlugin(kind: str, name: str, function="execute"):
     """Import built-in plugin from the MoinMoin package.
 
     See importPlugin docstring.
@@ -86,7 +92,7 @@ def importBuiltinPlugin(kind, name, function="execute"):
     return importNameFromPlugin(moduleName, function)
 
 
-def importNameFromPlugin(moduleName, name):
+def importNameFromPlugin(moduleName: str, name: str):
     """Return the <name> attribute from the <moduleName> module;
     raise PluginAttributeError if the name does not exist.
 
@@ -111,7 +117,7 @@ def importNameFromPlugin(moduleName, name):
         return module
 
 
-def builtinPlugins(kind):
+def builtinPlugins(kind: str):
     """Gets a list of modules in moin.'kind'
 
     :param kind: what kind of modules we look for
@@ -122,7 +128,7 @@ def builtinPlugins(kind):
     return pysupport.importName(modulename, "modules")
 
 
-def wikiPlugins(kind, cfg):
+def wikiPlugins(kind: str, cfg: WikiConfigProtocol) -> dict[str, str]:
     """
     Gets a dict containing the names of all plugins of <kind>
     as the key and the containing module name as the value.
@@ -152,7 +158,7 @@ def wikiPlugins(kind, cfg):
     return result
 
 
-def getPlugins(kind, cfg):
+def getPlugins(kind: str, cfg: WikiConfigProtocol) -> list[str]:
     """Gets a list of plugin names of kind
 
     :param kind: what kind of modules we look for
@@ -170,13 +176,35 @@ def getPlugins(kind, cfg):
     return all_plugins
 
 
-def searchAndImportPlugin(cfg, type, name, what=None):
-    type2classname = {}
+def _gen_possible_module_names_from_mimetype(mimetype: MimeType) -> Generator[str]:
+    """
+    Convert MIME type to strings usable as Python module names.
+
+    We yield the most specific module name first and then proceed to shorter
+    names (useful for falling back if a more specific module is not found),
+    e.g., first "text_python", then "text". Finally, we yield
+    "application_octet_stream" as the most general MIME type.
+
+    Hint: the fallback handler module for text/* should be implemented
+    in module "text" (not "text_plain").
+    """
+    mt_string = mimetype.mime_type()
+    modname = mt_string.replace("/", "_").replace("-", "_").replace(".", "_")
+    fragments = modname.split("_")
+    for length in range(len(fragments), 1, -1):
+        yield "_".join(fragments[:length])
+    yield mimetype.raw_mimestr
+    yield fragments[0]
+    yield "application_octet_stream"
+
+
+def searchAndImportPlugin(cfg: WikiConfigProtocol, type: str, name: str, what: str | None = None):
+    type2classname: dict[str, str] = {}
     if what is None:
         what = type2classname[type]
     mt = MimeType(name)
     plugin = None
-    for module_name in mt.module_name():
+    for module_name in _gen_possible_module_names_from_mimetype(mt):
         try:
             plugin = importPlugin(cfg, type, module_name, what)
             break
@@ -188,7 +216,7 @@ def searchAndImportPlugin(cfg, type, name, what=None):
 
 
 @pysupport.makeThreadSafe
-def _loadPluginModule(cfg):
+def _loadPluginModule(cfg: WikiConfigProtocol) -> None:
     """
     import all plugin modules
 
@@ -216,9 +244,7 @@ Could not import plugin package "%(path)s":
 
 Make sure your data directory path is correct, check permissions, and
 that the data/plugin directory has an __init__.py file.
-""" % dict(
-                    path=pdir
-                )
+""" % dict(path=pdir)
                 raise error.ConfigurationError(msg)
         if modname not in cfg._plugin_modules:
             cfg._plugin_modules.append(modname)

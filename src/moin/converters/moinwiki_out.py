@@ -9,6 +9,10 @@ MoinMoin - MoinWiki output converter.
 Convert an internal document tree into MoinWiki markup.
 """
 
+from __future__ import annotations
+
+from typing import Any, Final, TYPE_CHECKING
+
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -17,17 +21,20 @@ from re import findall, sub
 from emeraldtree import ElementTree as ET
 from markupsafe import Markup
 
+from moin.converters.base import ConverterBase
+from moin.log import getLogger
+from moin.macros import modules as macro_modules
 from moin.utils.tree import moin_page, xlink, xinclude, html
 from moin.utils.iri import Iri
 from moin.utils.mime import Type, type_moin_document, type_moin_wiki
 
-from moin.macros import modules as macro_modules
 from . import ElementException
 from . import default_registry
 
-from moin import log
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 class Moinwiki:
@@ -42,12 +49,12 @@ class Moinwiki:
     a_close = "]]"
     verbatim_open = "{"  # * 3
     verbatim_close = "}"  # * 3
-    monospace = "`"
+    literal = "`"
     strong = "'''"
     emphasis = "''"
     underline = "__"
-    samp_open = "{{{"  # 3 brackets is only option for inline
-    samp_close = "}}}"
+    code_open = "{{{"  # 3 brackets is only option for inline
+    code_close = "}}}"
     stroke_open = "--("
     stroke_close = ")--"
     table_marker = "||"
@@ -78,14 +85,14 @@ class Moinwiki:
         pass
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Convert application/x.moin.document to text/x.moin.wiki.
     """
 
-    namespaces = {moin_page.namespace: "moinpage", xinclude: "xinclude"}
+    namespaces: Final = {moin_page.namespace: "moinpage", xinclude: "xinclude"}
 
-    supported_tag = {
+    supported_tag: Final = {
         "moinpage": (
             "a",
             "blockcode",
@@ -116,10 +123,11 @@ class Converter:
     }
 
     @classmethod
-    def factory(cls, input, output, **kw):
-        return cls()
+    def factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __init__(self):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
 
         # TODO: create class containing all table attributes
         self.table_tableclass = ""
@@ -132,17 +140,19 @@ class Converter:
         self.list_item_labels = [""]
         self.list_item_label = ""
         self.list_level = 0
-        self.unknown_macro_list = []
+        self.unknown_macro_list: list[str] = []
 
         # 'text' - default status - <p> = '/n' and </p> = '/n'
         # 'table' - text inside table - <p> = '<<BR>>' and </p> = ''
         # 'list' - text inside list - <p> if after </p> = '<<BR>>' and </p> = ''
         # status added because of differences in interpretation of <p> in different places
 
-    def __call__(self, root):
+    def __call__(self, root: Any) -> Any:
         self.status = ["text"]
         self.last_closed = None
-        self.list_item_label = []
+        self.list_item_label = ""
+        self.list_item_labels = [""]
+        self.list_level = 0
         content = self.open(root)
         while "\n\n\n" in content:
             content = content.replace("\n\n\n", "\n\n")
@@ -254,10 +264,8 @@ class Converter:
         return "\n\n" + "\n".join(indented) + "\n\n"
 
     def open_moinpage_code(self, elem):
-        ret = Moinwiki.monospace
-        ret += "".join(elem.itertext())
-        ret += Moinwiki.monospace
-        return ret
+        # text {{{more text}}} end
+        return f'{Moinwiki.code_open}{"".join(elem.itertext())}{Moinwiki.code_close}'
 
     def open_moinpage_div(self, elem):
         childrens_output = self.open_children(elem)
@@ -281,6 +289,10 @@ class Converter:
         ret += "".join(elem.itertext())
         ret += f" {Moinwiki.h * level}\n"
         return "\n" + ret
+
+    def open_moinpage_kbd(self, elem):
+        # there is no specific markup for user input (<kbd>)
+        return f'{Moinwiki.literal}{"".join(elem.itertext())}{Moinwiki.literal}'
 
     def open_moinpage_line_break(self, elem):
         return Moinwiki.linebreak
@@ -330,12 +342,20 @@ class Converter:
         ret += " " * (len("".join(self.list_item_labels[:-1])) + len(self.list_item_labels[:-1])) + self.list_item_label
         return ret + self.open_children(elem)
 
+    def open_moinpage_literal(self, elem):
+        # Inline text that is some literal value. Typically set in monospace
+        return f'{Moinwiki.literal}{"".join(elem.itertext())}{Moinwiki.literal}'
+
     def open_moinpage_note(self, elem):
-        class_ = elem.get(moin_page.note_class, "")
-        if class_:
-            if class_ == "footnote":
-                return f"<<FootNote({self.open_children(elem)})>>"
-        return "\n<<FootNote()>>\n"
+        if len(elem) == 0:  # empty <note> (placeholder for a "footnotes" list)
+            return "\n<<FootNote()>>\n"
+        note_class = elem.get(moin_page.note_class, "")
+        if note_class == "footnote":  # as of 2026/05, all notes are footnotes
+            # macro content must be on one line
+            self.status.append("macro")
+            content = self.open_children(elem).rstrip().replace("\n", " ")
+            self.status.pop()
+            return f"<<FootNote({content})>>"
 
     def open_moinpage_nowiki(self, elem):
         """{{{#!wiki ... or {{{#!highlight ... etc."""
@@ -444,6 +464,11 @@ class Converter:
                 ret = Moinwiki.p + self.open_children(elem) + Moinwiki.p
             else:
                 ret = self.open_children(elem) + Moinwiki.p
+        elif self.status[-2] == "macro":  # macro content, must be on one line
+            if self.last_closed == "p":
+                ret = Moinwiki.linebreak + self.open_children(elem)
+            else:
+                ret = self.open_children(elem)
         elif self.status[-2] == "table":
             if self.last_closed and self.last_closed != "table_cell" and self.last_closed != "table_row":
                 ret = Moinwiki.linebreak + self.open_children(elem)
@@ -505,7 +530,7 @@ class Converter:
             if type[0] == "x-moin/macro":
                 name = type[1].split("=")[1]
                 if name not in macro_modules:
-                    logging.debug(f"Unknown macro {name} found.")
+                    logger.debug(f"Unknown macro {name} found.")
                     if name not in self.unknown_macro_list:
                         self.unknown_macro_list.append(name)
                 eol = "\n\n" if elem.tag.name == "part" else ""
@@ -534,11 +559,8 @@ class Converter:
         return ret
 
     def open_moinpage_samp(self, elem):
-        # text {{{more text}}} end
-        ret = Moinwiki.samp_open
-        ret += "".join(elem.itertext())
-        ret += Moinwiki.samp_close
-        return ret
+        # there is no specific markup for computer output (<samp>)
+        return f'{Moinwiki.literal}{"".join(elem.itertext())}{Moinwiki.literal}'
 
     def open_moinpage_separator(self, elem, hr_class_prefix="moin-hr"):
         hr_ending = "\n"
@@ -557,22 +579,15 @@ class Converter:
         # moin syntax does not support style attributes within span tags.
         # Colored text or backgrounds supported by html, markdown extensions, etc
         # are ignored and not converted.
-        font_size = elem.get(moin_page.font_size, "")
-        baseline_shift = elem.get(moin_page.baseline_shift, "")
+        html_class = elem.get(html.class_, "")
         class_ = elem.get(moin_page.class_, "")
         if class_ == "comment":
             return f"/* {self.open_children(elem)} */"
-        if font_size:
-            return "{}{}{}".format(
-                Moinwiki.larger_open if font_size == "120%" else Moinwiki.smaller_open,
-                self.open_children(elem),
-                Moinwiki.larger_close if font_size == "120%" else Moinwiki.smaller_close,
-            )
-        if baseline_shift == "super":
-            return f"^{''.join(elem.itertext())}^"
-        if baseline_shift == "sub":
-            return f",,{''.join(elem.itertext())},,"
-        return "".join(self.open_children(elem))
+        if "moin-big" in html_class:
+            return f"{Moinwiki.larger_open}{self.open_children(elem)}{Moinwiki.larger_close}"
+        if "moin-small" in html_class:
+            return f"{Moinwiki.smaller_open}{self.open_children(elem)}{Moinwiki.smaller_close}"
+        return self.open_children(elem)
 
     def open_moinpage_del(self, elem):  # stroke or strike-through
         return Moinwiki.stroke_open + self.open_children(elem) + Moinwiki.stroke_close
@@ -588,6 +603,12 @@ class Converter:
 
     def open_moinpage_strong(self, elem):
         return f"{Moinwiki.strong}{self.open_children(elem)}{Moinwiki.strong}"
+
+    def open_moinpage_sub(self, elem):  # subscript
+        return f",,{''.join(elem.itertext())},,"  # nested markup not supported
+
+    def open_moinpage_sup(self, elem):  # superscript
+        return f"^{''.join(elem.itertext())}^"  # nested markup not supported
 
     def open_moinpage_table(self, elem):
         self.table_tableclass = elem.attrib.get(moin_page.class_, "")
@@ -639,13 +660,13 @@ class Converter:
         return ret + Moinwiki.table_marker + "\n"
 
     def open_moinpage_th(self, elem):
-        return self.open_moinpage_table_cell_head(self, elem)
+        return self.open_moinpage_table_cell_head(elem)
 
     def open_moinpage_table_cell_head(self, elem):
         return self.open_moinpage_table_cell(elem)
 
     def open_moinpage_td(self, elem):
-        return self.open_moinpage_table_cell(self, elem)
+        return self.open_moinpage_table_cell(elem)
 
     def open_moinpage_table_cell(self, elem):
         table_cellclass = elem.attrib.get(moin_page.class_, "")

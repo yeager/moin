@@ -3,14 +3,14 @@
   "address": "127.0.0.1",
   "comment": "",
   "contenttype": "text/x.moin.creole;charset=utf-8",
-  "dataid": "07edfa4e597e4ce591b26c284ad648f8",
+  "dataid": "3615a4333be646eabb9615c8335ade0c",
   "externallinks": [
     "file://///servername/share/full/path/to/file/filename%20with%20spaces.txt",
-    "http://static.moinmo.in/logos/moinmoin.png",
-    "http://www.xkcd.com/",
+    "https://en.wikipedia.org/wiki/Creole_%28markup%29",
     "https://moinmo.in",
     "https://moinmo.in/",
     "https://static.moinmo.in/logos/moinmoin.png",
+    "https://www.xkcd.com/",
     "mailto:joe@doe.com"
   ],
   "itemid": "078502790e624fb7b43f826c240a8c30",
@@ -30,16 +30,17 @@
     "help-common/logo.svg"
   ],
   "itemtype": "default",
-  "mtime": 1688592755,
+  "language": "en",
+  "mtime": 1791071061,
   "name": [
     "creole"
   ],
   "name_old": [],
   "namespace": "help-en",
   "rev_number": 1,
-  "revid": "9d0069dabc054825aa3bf89f6d4c12ce",
-  "sha1": "a119c2779f25601c0eb5eb122e62e4fe657bc48c",
-  "size": 5913,
+  "revid": "f8e5edd8cc8b45e982670896d236ddc8",
+  "sha1": "41f41b2a69eaa2dd686609ebd9ce8db73247834b",
+  "size": 6000,
   "summary": "",
   "tags": [
     "demo",

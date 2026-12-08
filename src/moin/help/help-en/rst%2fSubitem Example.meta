@@ -1,0 +1,25 @@
+{
+  "action": "SAVE",
+  "address": "127.0.0.1",
+  "comment": "",
+  "contenttype": "text/x-rst;charset=utf-8",
+  "dataid": "8ded9363f2c948a996536ede7073dff8",
+  "externallinks": [],
+  "itemid": "364dfba93d8b4b43875040f7c30b53ba",
+  "itemlinks": [],
+  "itemtransclusions": [],
+  "itemtype": "default",
+  "language": "en",
+  "mtime": 1762111871,
+  "name": [
+    "rst/Subitem Example"
+  ],
+  "name_old": [],
+  "namespace": "help-en",
+  "rev_number": 1,
+  "revid": "053377bdee4d40dcb85d5ae0c95a9a9d",
+  "sha1": "426940d9a9e888486875e6b50aa0a520df2d89f8",
+  "size": 49,
+  "summary": "",
+  "tags": []
+}

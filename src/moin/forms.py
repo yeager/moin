@@ -9,7 +9,6 @@ MoinMoin - Flatland form widgets.
 General Flatland widgets containing hints for the templates.
 """
 
-
 import re
 import datetime
 import json
@@ -32,10 +31,9 @@ from flatland.exc import AdaptationError
 
 from whoosh.query import Term, Or, Not, And
 
-from flask import g as flaskg
-from flask import current_app as app
 from flask import flash
 
+from moin import current_app, flaskg
 from moin.constants.forms import (
     WIDGET_ANY_INTEGER,
     WIDGET_CHECKBOX,
@@ -43,7 +41,7 @@ from moin.constants.forms import (
     WIDGET_EMAIL,
     WIDGET_FILE,
     WIDGET_HIDDEN,
-    WIDGET_INLINE_CHECKBOX,
+    # WIDGET_INLINE_CHECKBOX,
     WIDGET_MULTILINE_TEXT,
     WIDGET_MULTI_SELECT,
     WIDGET_PASSWORD,
@@ -124,7 +122,7 @@ def validate_name(meta, itemid):
     current_namespace = meta.get(NAMESPACE)
     if current_namespace is None:
         raise NameNotValidError(L_("No namespace field in the meta."))
-    namespaces = [namespace.rstrip("/") for namespace, _ in app.cfg.namespace_mapping]
+    namespaces = [namespace.rstrip("/") for namespace, _ in current_app.cfg.namespace_mapping]
 
     if len(names) != len(set(names)):
         msg = L_("The names in the name list must be unique.")
@@ -209,7 +207,7 @@ class ValidJSON(Validator):
         if current_namespace is None:
             self.invalid_namespace_msg = L_("No namespace field in the meta.")
             return False
-        namespaces = [namespace.rstrip("/") for namespace, _ in app.cfg.namespace_mapping]
+        namespaces = [namespace.rstrip("/") for namespace, _ in current_app.cfg.namespace_mapping]
         if current_namespace not in namespaces:  # current_namespace must be an existing namespace.
             self.invalid_namespace_msg = L_("{_namespace} is not a valid namespace.").format(
                 _namespace=current_namespace
@@ -235,12 +233,13 @@ JSON = OptionalMultilineText.with_properties(lang="en", dir="ltr").validated_by(
 URL = String.with_properties(widget=WIDGET_TEXT).validated_by(URLValidator())
 
 Email = (
-    String.using(label=L_("E-Mail"))
-    .with_properties(widget=WIDGET_EMAIL, placeholder=L_("E-Mail address"))
-    .validated_by(IsEmail())
+    String.using(label=L_("E-Mail")).with_properties(widget=WIDGET_EMAIL, placeholder=L_("E-Mail address"))
+    # Present() must come first: flatland's IsEmail.validate() does
+    # element.value.count("@") and requires element .value != Null
+    .validated_by(Present(), IsEmail())
 )
 
-YourEmail = Email.with_properties(placeholder=L_("Your E-Mail address"))
+YourEmail = Email.with_properties(placeholder=L_("Your E-Mail address"), autocomplete="off")
 
 Password = Text.with_properties(widget=WIDGET_PASSWORD).using(label=L_("Password"))
 
@@ -248,7 +247,7 @@ RequiredPassword = Password.validated_by(Present())
 
 Checkbox = Boolean.with_properties(widget=WIDGET_CHECKBOX).using(optional=True, default=1)
 
-InlineCheckbox = Checkbox.with_properties(widget=WIDGET_INLINE_CHECKBOX)
+# InlineCheckbox = Checkbox.with_properties(widget=WIDGET_INLINE_CHECKBOX)
 
 Select = Enum.with_properties(widget=WIDGET_SELECT)
 
@@ -257,8 +256,7 @@ Select = Enum.with_properties(widget=WIDGET_SELECT)
 # submit buttons instead of radio buttons.
 #
 # This is used to present the user several "OK" buttons with slightly different
-# semantics, like "Update" and "Update and Close" on a ticket page, or
-# "Save as Draft" and "Publish" when editing a blog entry.
+# semantics, like "Save as Draft" and "Publish" when editing a blog entry.
 SelectSubmit = Enum.with_properties(widget=WIDGET_SELECT_SUBMIT)
 
 
@@ -347,7 +345,10 @@ _Integer = Integer.validated_by(Converted())
 
 AnyInteger = _Integer.with_properties(widget=WIDGET_ANY_INTEGER)
 
-Natural = AnyInteger.validated_by(ValueAtLeast(0))
+# Converted() must come first: .validated_by() replaces rather than
+# appends, so it would otherwise drop AnyInteger's inherited None-guard
+# and let a missing field crash ValueAtLeast(0) instead of failing normally.
+Natural = AnyInteger.validated_by(Converted(), ValueAtLeast(0))
 
 SmallNatural = _Integer.with_properties(widget=WIDGET_SMALL_NATURAL)
 

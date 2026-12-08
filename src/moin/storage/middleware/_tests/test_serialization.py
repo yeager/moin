@@ -9,23 +9,24 @@ from io import BytesIO
 
 import pytest
 
+from moin.constants.itemtypes import ITEMTYPE_DEFAULT
+
 from ..indexing import IndexingMiddleware, WHOOSH_FILESTORAGE
 from ..routing import Backend as RoutingBackend
 from ..serialization import serialize, deserialize
 
-from moin.constants.keys import NAME, CONTENTTYPE
+from moin.constants.keys import NAME, CONTENTTYPE, ITEMTYPE
 from moin.constants.namespaces import NAMESPACE_DEFAULT
 
-from moin.storage.backends.stores import MutableBackend
+from moin.storage.backends.stores import Backend
 from moin.storage.stores.memory import BytesStore, FileStore
 
-
 contents = [
-    ("Foo", {NAME: ["Foo"], CONTENTTYPE: "text/plain;charset=utf-8"}, b""),
-    ("Foo", {NAME: ["Foo"], CONTENTTYPE: "text/plain;charset=utf-8"}, b"2nd"),
-    ("Subdir", {NAME: ["Subdir"], CONTENTTYPE: "text/plain;charset=utf-8"}, b""),
-    ("Subdir/Foo", {NAME: ["Subdir/Foo"], CONTENTTYPE: "text/plain;charset=utf-8"}, b""),
-    ("Subdir/Bar", {NAME: ["Subdir/Bar"], CONTENTTYPE: "text/plain;charset=utf-8"}, b""),
+    ("Foo", {NAME: ["Foo"], CONTENTTYPE: "text/plain;charset=utf-8", ITEMTYPE: ITEMTYPE_DEFAULT}, b""),
+    ("Foo", {NAME: ["Foo"], CONTENTTYPE: "text/plain;charset=utf-8", ITEMTYPE: ITEMTYPE_DEFAULT}, b"2nd"),
+    ("Subdir", {NAME: ["Subdir"], CONTENTTYPE: "text/plain;charset=utf-8", ITEMTYPE: ITEMTYPE_DEFAULT}, b""),
+    ("Subdir/Foo", {NAME: ["Subdir/Foo"], CONTENTTYPE: "text/plain;charset=utf-8", ITEMTYPE: ITEMTYPE_DEFAULT}, b""),
+    ("Subdir/Bar", {NAME: ["Subdir/Bar"], CONTENTTYPE: "text/plain;charset=utf-8", ITEMTYPE: ITEMTYPE_DEFAULT}, b""),
 ]
 
 
@@ -43,16 +44,16 @@ def source(request, tmpdir):
 
 
 @pytest.fixture
-def target(request, tmpdir):
+def target(request: pytest.FixtureRequest, tmpdir):
     # Scenario
     return make_middleware(request, tmpdir)
 
 
-def make_middleware(request, tmpdir):
+def make_middleware(request: pytest.FixtureRequest, tmpdir):
     # Scenario
     meta_store = BytesStore()
     data_store = FileStore()
-    _backend = MutableBackend(meta_store, data_store)
+    _backend = Backend(meta_store, data_store)
     namespaces = [(NAMESPACE_DEFAULT, "backend")]
     backends = {"backend": _backend}
     backend = RoutingBackend(namespaces, backends)
@@ -69,6 +70,7 @@ def make_middleware(request, tmpdir):
     return mw
 
 
+@pytest.mark.usefixtures("_app_ctx")
 def test_serialize_deserialize(source, target):
     i = 0
     for name, meta, data in contents:

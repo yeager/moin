@@ -11,7 +11,7 @@ For example:
 * you want to make sure some user or all users set a new password, e.g., if:
 
   - your password policy has changed (requiring longer passwords, for example)
-  - you changed your passlib configuration and want to immediately have all
+  - you changed your password hasher configuration and want to immediately have all
     hashes upgraded
 
 Note: if we say "reset a password" (to use a commonly used term), we mean to
@@ -65,17 +65,8 @@ Make sure email functionality works
 -----------------------------------
 If you know you have working email functionality, skip this section.
 
-Password recovery and password reset notification work via email, so you
-should have it configured::
-
-    # the email address used for From: (consider using an address that
-    # can be directly replied to, at least while doing the pw reset):
-    mail_from = 'wiki@example.org'
-    # your SMTP mail server hostname:port (default is 25)
-    mail_smarthost = 'mail.example.org:587'
-    # the login there, if authentication is needed
-    mail_username = 'wiki@example.org'
-    mail_password = 'SuperSecretSMTPPassword'
+Password recovery and password reset notification work via email.
+Make sure that Moin is able to send emails; see :ref:`mail-configuration`.
 
 You can test whether it works by using the "forgot my password" functionality
 on the login page.

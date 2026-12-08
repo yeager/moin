@@ -45,6 +45,7 @@ Administering MoinMoin
    admin/index
    admin/password-reset
    admin/maintenance
+   admin/security
    man/moin
 
 Getting Support for and Contributing to MoinMoin
@@ -63,6 +64,7 @@ Developing MoinMoin
    :maxdepth: 2
 
    devel/development
+   devel/moinpage
 
 Auto-generated API Docs
 =========================

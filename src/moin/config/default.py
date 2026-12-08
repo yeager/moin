@@ -1,5 +1,5 @@
 # Copyright: 2000-2004 Juergen Hermann <jh@web.de>
-# Copyright: 2005-2013 MoinMoin:ThomasWaldmann
+# Copyright: 2005-2025 MoinMoin:ThomasWaldmann
 # Copyright: 2008      MoinMoin:JohannesBerg
 # Copyright: 2010      MoinMoin:DiogenesAugusto
 # Copyright: 2011      MoinMoin:AkashSinha
@@ -11,75 +11,166 @@
 MoinMoin - Configuration defaults class
 """
 
+from __future__ import annotations
 
 import re
 import os
 
+from typing import Any, TYPE_CHECKING, NamedTuple
+from typing_extensions import Final
+
 from babel import Locale, parse_locale
 
-from moin.i18n import _, L_, N_
-from moin import error
+from moin import datastructures, error, log
+from moin.auth import MoinAuth  # used in eval()
+from moin.i18n import _, L_
+from moin.config import IndexStorageConfig, PasswordHasherConfig
 from moin.constants.rights import ACL_RIGHTS_CONTENTS, ACL_RIGHTS_FUNCTIONS
 from moin.constants.keys import *
 from moin.items.content import content_registry_enable, content_registry_disable
-from moin import datastructures
-from moin.auth import MoinAuth
 from moin.utils import plugins
+from moin.utils.crypto import PasswordHasher
 from moin.security import AccessControlList, DefaultSecurityPolicy
 
-from moin import log
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from moin.auth import BaseAuth
+    from moin.config import AclMapping, BackendMapping, ItemViews, NamespaceMapping, NaviBarEntries, PasswordChecker
+    from moin.datastructures.backends import BaseDictsBackend, BaseGroupsBackend
 
 logging = log.getLogger(__name__)
 
 
-class CacheClass:
-    """Just a container for stuff we cache."""
+class ConfigDataCache:
+    """
+    Just a container for stuff we cache.
+    """
 
-    pass
+    pwd_hasher: PasswordHasher
+
+    def __init__(self, config: ConfigFunctionality) -> None:
+
+        try:
+            self.pwd_hasher = PasswordHasher(**config.password_hasher_config)
+        except (ValueError, TypeError) as err:
+            raise error.ConfigurationError(f"password_hasher_config configuration is invalid [{err}].")
+
+        # pre-compile some regexes
+        self.item_dict_regex = re.compile(config.item_dict_regex, re.UNICODE)
+        self.item_group_regex = re.compile(config.item_group_regex, re.UNICODE)
+
+        # the ..._regexact versions only match if nothing is left (exact match)
+        self.item_dict_regexact = re.compile(f"^{config.item_dict_regex}$", re.UNICODE)
+        self.item_group_regexact = re.compile(f"^{config.item_group_regex}$", re.UNICODE)
+
+        # compiled functions ACL
+        self.acl_functions = AccessControlList([config.acl_functions], valid=config.acl_rights_functions)
 
 
 class ConfigFunctionality:
-    """Configuration base class with config class behavior.
+    """
+    Configuration base class with config class behavior.
 
     This class contains the functionality for the DefaultConfig
     class for the benefit of the WikiConfig macro.
     """
 
-    # attributes of this class that should not be shown
-    # in the WikiConfig() macro.
-    siteid = None
-    cache = None
-    mail_enabled = None
-    auth_can_logout = None
-    auth_have_login = None
-    auth_login_inputs = None
-    _site_plugin_lists = None
-    markdown_extensions = []
+    create_backend: bool = False
+    destroy_backend: bool = False
 
-    def __init__(self):
-        """Initialize Config instance."""
-        self.cache = CacheClass()
+    # fields dynamically added to the configuration via invocation of _add_options_to_defconfig at the end of this file
+    acl_functions: str
+    acl_mapping: AclMapping
+    acl_rights_contents: list[str]
+    acl_rights_functions: list[str]
+    admin_emails: list[str]
+    auth: list[BaseAuth]
+    auth_can_logout: list[str]
+    auth_have_login: bool
+    auth_login_inputs: list[str]
+    backend_mapping: BackendMapping
+    cache: ConfigDataCache
+    config_check_enabled: bool
+    content_dir: str
+    content_security_policy: str
+    content_security_policy_report_only: str
+    content_security_policy_limit_per_day: int
+    contenttype_disabled: list[str]
+    contenttype_enabled: list[str]
+    data_dir: str
+    default_root: str
+    dicts: Callable[[], BaseDictsBackend]
+    edit_lock_time: int
+    edit_locking_policy: str
+    email_tracebacks: bool
+    endpoints_excluded: list[str]
+    expanded_quicklinks_size: int
+    groups: Callable[[], BaseGroupsBackend]
+    index_storage: IndexStorageConfig
+    instance_dir: str
+    interwikiname: str
+    interwiki_map: dict[str, str]
+    item_dict_regex: str
+    item_group_regex: str
+    item_views: ItemViews
+    language_default: str
+    locale_default: str
+    mail_enabled: bool
+    mail_from: str | None
+    mail_password: str | None
+    mail_smarthost: str | None
+    mail_username: str | None
+    markdown_extensions: list[str] = []
+    mimetypes_to_index_as_empty: list[str] = []
+    mimetypes_xss_protect: list[str]
+    namespace_mapping: NamespaceMapping
+    navi_bar: NaviBarEntries
+    password_checker: PasswordChecker | None
+    password_hasher_config: PasswordHasherConfig
+    plugin_dirs: list[str]
+    registration_hint: str
+    registration_only_by_superuser: bool
+    root_mapping: dict[str, str]
+    secrets: dict[str, str] | str
+    serve_files: dict[str, str]
+    show_hosts: bool
+    siteid: str
+    sitename: str
+    supplementation_item_names: list[str]
+    template_dirs: list[str]
+    theme_default: str
+    timezone_default: str
+    user_defaults: dict[str, Any]
+    user_email_unique: bool
+    user_email_verification: bool
+    user_gravatar_default_img: str
+    user_homewiki: str
+    user_use_gravatar: bool
+    wiki_local_dir: str
+    wikiconfig_dir: str
 
+    _plugin_modules: list[str]
+    _site_plugin_lists: dict[str, dict[str, str]]
+
+    def __init__(self) -> None:
+        """
+        Initialize Config instance.
+        """
         if self.config_check_enabled:
             self._config_check()
 
+        self.custom_css_path = False
+
         # define directories
-        data_dir = os.path.normpath(self.data_dir)
-        self.data_dir = data_dir
+        self.wikiconfig_dir = os.path.abspath(self.wikiconfig_dir)
+        self.wiki_local_dir = os.path.abspath(self.wiki_local_dir)
+        self.data_dir = os.path.abspath(self.data_dir)
 
         # Try to decode certain names that allow Unicode
         self._decode()
 
-        # After that, pre-compile some regexes
-        self.cache.item_dict_regex = re.compile(self.item_dict_regex, re.UNICODE)
-        self.cache.item_group_regex = re.compile(self.item_group_regex, re.UNICODE)
-
-        # the ..._regexact versions only match if nothing is left (exact match)
-        self.cache.item_dict_regexact = re.compile(f"^{self.item_dict_regex}$", re.UNICODE)
-        self.cache.item_group_regexact = re.compile(f"^{self.item_group_regex}$", re.UNICODE)
-
-        # compiled functions ACL
-        self.cache.acl_functions = AccessControlList([self.acl_functions], valid=self.acl_rights_functions)
+        # After that, create our cache instance
+        self.cache = ConfigDataCache(self)
 
         plugins._loadPluginModule(self)
 
@@ -117,8 +208,7 @@ class ConfigFunctionality:
         self._site_plugin_lists = {}
 
         # check if mail is possible and set flag:
-        self.mail_enabled = (self.mail_smarthost is not None or self.mail_sendmail is not None) and self.mail_from
-        self.mail_enabled = self.mail_enabled and True or False
+        self.mail_enabled = bool(self.mail_smarthost and self.mail_from)
 
         if self.namespace_mapping is None:
             raise error.ConfigurationError(
@@ -152,7 +242,7 @@ class ConfigFunctionality:
                     "(minimum length is {} chars)!".format(secret_min_length)
                 )
             # for lazy people: set all required secrets to same value
-            secrets = {}
+            secrets: dict[str, str] = {}
             for key in secret_key_names:
                 secrets[key] = self.secrets
             self.secrets = secrets
@@ -169,13 +259,6 @@ class ConfigFunctionality:
                         secret_min_length, secret_key_name
                     )
                 )
-
-        from passlib.context import CryptContext
-
-        try:
-            self.cache.pwd_context = CryptContext(**self.passlib_crypt_context)
-        except ValueError as err:
-            raise error.ConfigurationError(f"passlib_crypt_context configuration is invalid [{err}].")
 
         if len(self.contenttype_enabled):
             content_registry_enable(self.contenttype_enabled)
@@ -204,13 +287,29 @@ Unknown configuration options: {}.
 
 For more information, see configuration docs. Please check your
 configuration for typos before requesting support or reporting a bug.
-""".format(
-                ", ".join(unknown)
-            )
+""".format(", ".join(unknown))
             raise error.ConfigurationError(msg)
 
+    DECODE_NAMES: Final = (
+        "sitename",
+        "interwikiname",
+        "user_homewiki",
+        "interwiki_preferred",
+        "item_license",
+        "mail_from",
+        "item_dict_regex",
+        "item_group_regex",
+        "acl_functions",
+        "supplementation_item_names",
+        "html_pagetitle",
+        "theme_default",
+        "timezone_default",
+        "locale_default",
+    )
+
     def _decode(self):
-        """Try to decode certain names, ignore unicode values
+        """
+        Try to decode certain names, ignore unicode values
 
         Try to decode str using utf-8. If the decode fail, raise FatalError.
 
@@ -227,24 +326,7 @@ Also check your "-*- coding -*-" line at the top of your configuration
 file. It should match the actual charset of the configuration file.
 """
 
-        decode_names = (
-            "sitename",
-            "interwikiname",
-            "user_homewiki",
-            "interwiki_preferred",
-            "item_license",
-            "mail_from",
-            "item_dict_regex",
-            "item_group_regex",
-            "acl_functions",
-            "supplementation_item_names",
-            "html_pagetitle",
-            "theme_default",
-            "timezone_default",
-            "locale_default",
-        )
-
-        for name in decode_names:
+        for name in self.DECODE_NAMES:
             attr = getattr(self, name, None)
             if attr is not None:
                 # Try to decode strings
@@ -269,8 +351,8 @@ file. It should match the actual charset of the configuration file.
 
 
 class DefaultConfig(ConfigFunctionality):
-    """Configuration base class with default config values
-    (added below)
+    """
+    Configuration base class with default config values (added below)
     """
 
     # Do not add anything into this class. Functionality must
@@ -279,55 +361,76 @@ class DefaultConfig(ConfigFunctionality):
     # the options dictionary.
 
 
-def _default_password_checker(cfg, username, password, min_length=8, min_different=5):
-    """Check if a password is secure enough.
-    We use a built-in check to get rid of the worst passwords.
+class DefaultPasswordChecker:
 
-    We do NOT use cracklib / python-crack here any more because it is
-    not thread-safe (we experienced segmentation faults when using it).
-
-    If you don't want to check passwords, use password_checker = None.
-
-    :returns: None if there is no problem with the password,
-             some unicode object with an error msg, if the password is problematic.
-    """
-    # in any case, do a very simple built-in check to avoid the worst passwords
-    if len(password) < min_length:
-        return _(
-            "For a password a minimum length of {min_length} characters is required.".format(min_length=min_length)
-        )
-    if len(set(password)) < min_different:
-        return _(
-            "For a password a minimum of {min_different:d} different characters is required.".format(
-                min_different=min_different
-            )
-        )
-
-    username_lower = username.lower()
-    password_lower = password.lower()
-    if (
-        username in password
-        or password in username
-        or username_lower in password_lower
-        or password_lower in username_lower
-    ):
-        return _("Password is too easy to guess (password contains name or name contains password).")
-
-    keyboards = (
+    # TODO add more keyboards
+    keyboards: Final[tuple[str, ...]] = (
         r"`1234567890-=qwertyuiop[]\asdfghjkl;'zxcvbnm,./",  # US kbd
         r"^1234567890ß´qwertzuiopü+asdfghjklöä#yxcvbnm,.-",  # german kbd
-    )  # TODO add more keyboards!
-    for kbd in keyboards:
-        rev_kbd = kbd[::-1]
-        if password in kbd or password in rev_kbd or password_lower in kbd or password_lower in rev_kbd:
-            return _("Password is too easy to guess (keyboard sequence).")
-    return None
+    )
+
+    def __init__(self, min_length: int = 8, min_different: int = 5) -> None:
+        self.min_length = min_length
+        self.min_different = min_different
+
+    def __call__(self, username: str, password: str) -> str | None:
+        """
+        Check if a password is secure enough.
+        We use a built-in check to get rid of the worst passwords.
+
+        We do NOT use cracklib / python-crack here any more because it is
+        not thread-safe (we experienced segmentation faults when using it).
+
+        If you don't want to check passwords, use password_checker = None.
+
+        :returns: None if there is no problem with the password,
+                some unicode object with an error msg, if the password is problematic.
+        """
+
+        # in any case, do a very simple built-in check to avoid the worst passwords
+        if len(password) < self.min_length:
+            return _("For a password a minimum length of {min_length} characters is required.").format(
+                min_length=self.min_length
+            )
+        if len(set(password)) < self.min_different:
+            return _("For a password a minimum of {min_different:d} different characters is required.").format(
+                min_different=self.min_different
+            )
+
+        username_lower = username.lower()
+        password_lower = password.lower()
+        if (
+            username in password
+            or password in username
+            or username_lower in password_lower
+            or password_lower in username_lower
+        ):
+            return _("Password is too easy to guess (password contains name or name contains password).")
+
+        for kbd in self.keyboards:
+            rev_kbd = kbd[::-1]
+            if password in kbd or password in rev_kbd or password_lower in kbd or password_lower in rev_kbd:
+                return _("Password is too easy to guess (keyboard sequence).")
+
+        return None
 
 
 class DefaultExpression:
-    def __init__(self, exprstr):
-        self.text = exprstr
-        self.value = eval(exprstr)
+    def __init__(self, expr: str):
+        self.text = expr
+        self.value = eval(expr)
+
+
+class Option(NamedTuple):
+    name: str
+    default_value: Any | None
+    description: str
+
+
+class OptionsGroup(NamedTuple):
+    short_description: str
+    long_description: str | None
+    options: tuple[Option, ...]
 
 
 #
@@ -335,20 +438,20 @@ class DefaultExpression:
 # group name, see below (at the options dict) for more
 # information on the layout of this structure.
 #
-options_no_group_name = {
+options_no_group_name: dict[str, OptionsGroup] = {
     # ==========================================================================
-    "datastructures": (
+    "datastructures": OptionsGroup(
         "Datastruct",
         None,
         (
             # ('dicts', lambda cfg: datastructures.ConfigDicts({}),
-            (
+            Option(
                 "dicts",
                 lambda cfg: datastructures.WikiDicts(),
                 "function f(cfg) that returns a backend which is used to access dicts definitions.",
             ),
             # ('groups', lambda cfg: datastructures.ConfigGroups({}),
-            (
+            Option(
                 "groups",
                 lambda cfg: datastructures.WikiGroups(),
                 "function f(cfg) that returns a backend which is used to access groups definitions.",
@@ -356,46 +459,47 @@ options_no_group_name = {
         ),
     ),
     # ==========================================================================
-    "auth": (
+    "auth": OptionsGroup(
         "Authentication / Authorization / Security",
         None,
         (
-            ("auth", DefaultExpression("[MoinAuth()]"), "list of auth objects, to be called in order as specified"),
-            (
+            Option(
+                "auth", DefaultExpression("[MoinAuth()]"), "list of auth objects, to be called in order as specified"
+            ),
+            Option(
                 "secrets",
                 None,
                 """Either a long shared secret string used for multiple purposes or a dict {"purpose": "longsecretstring", ...} for setting up different shared secrets for different purposes.""",
             ),
-            (
+            Option(
                 "SecurityPolicy",
                 DefaultSecurityPolicy,
                 "Class object hook for implementing security restrictions or relaxations",
             ),
-            ("endpoints_excluded", [], "Exclude unwanted endpoints (list of strings)"),
-            (
+            Option("endpoints_excluded", [], "Exclude unwanted endpoints (list of strings)"),
+            Option(
                 "password_checker",
-                DefaultExpression("_default_password_checker"),
+                DefaultExpression("DefaultPasswordChecker()"),
                 'does simple checks whether a password is acceptable (you can switch this off by using "None" or enhance it by using a custom checker)',
             ),
-            (
-                "passlib_crypt_context",
-                dict(
-                    # schemes we want to support (or deprecated schemes for which we still have
-                    # hashes in our storage).
-                    # note about bcrypt: it needs additional code (that is not pure python and
-                    # thus either needs compiling or installing platform-specific binaries)
-                    schemes=["sha512_crypt"],
-                    # default scheme for creating new pw hashes (if not given, passlib uses first from schemes)
-                    # default="sha512_crypt",
-                    # deprecated schemes get auto-upgraded to the default scheme at login
-                    # time or when setting a password (including doing a moin account pwreset).
-                    # deprecated=["auto"],
-                    # vary rounds parameter randomly when creating new hashes...
-                    # all__vary_rounds=0.1,
+            Option(
+                "password_hasher_config",
+                PasswordHasherConfig(
+                    # Argon2id parameters for password hashing
+                    # time_cost: number of iterations (default: 2)
+                    time_cost=2,
+                    # memory_cost: memory usage in KiB (default: 102400 = 100 MiB)
+                    memory_cost=102400,
+                    # parallelism: number of parallel threads (default: 8)
+                    parallelism=8,
+                    # hash_len: length of the hash in bytes (default: 16)
+                    hash_len=16,
+                    # salt_len: length of the salt in bytes (default: 16)
+                    salt_len=16,
                 ),
-                "passlib CryptContext arguments, see passlib docs",
+                "Argon2 PasswordHasher configuration parameters",
             ),
-            (
+            Option(
                 "allow_style_attributes",
                 False,
                 "trust editors to not abuse style attribute security holes within HTML (CKEditor) or Markdown items",
@@ -403,26 +507,26 @@ options_no_group_name = {
         ),
     ),
     # ==========================================================================
-    "style": (
+    "style": OptionsGroup(
         "Style / Theme / UI",
         "These settings control how the wiki user interface will look like.",
         (
-            (
+            Option(
                 "sitename",
                 "Untitled Wiki",
                 "Short description of your wiki site, displayed below the logo on each page, and used in RSS documents as the channel title [Unicode]",
             ),
-            (
+            Option(
                 "interwikiname",
                 None,
                 "unique, stable and required InterWiki name (prefix, moniker) of the site [Unicode]",
             ),
-            (
+            Option(
                 "html_pagetitle",
                 None,
                 "Allows you to set a specific HTML page title (if None, it defaults to the value of 'sitename') [Unicode]",
             ),
-            (
+            Option(
                 "navi_bar",
                 [
                     # cls, endpoint, args, link_text, title
@@ -432,14 +536,12 @@ options_no_group_name = {
                     ("wikilink", "frontend.global_tags", dict(), L_("Tags"), L_("Global Tags Index")),
                     ("wikilink", "admin.index_user", dict(), L_("User"), L_("User")),
                     ("wikilink", "admin.index", dict(), L_("Admin"), L_("Administration & Docs")),
-                    # TODO: tickets are broken
-                    # ('wikilink', 'frontend.tickets', dict(), L_('Tickets'), L_('List of Tickets')),
                 ],
                 "Data to create the navi_bar from. Users can add more items in their quick links in user preferences. You need to configure a list of tuples (css_class, endpoint, args, label, title). Use L_() for translating. [list of tuples]",
             ),
-            ("expanded_quicklinks_size", 8, "Number of quicklinks to show as expanded in navi bar"),
-            ("theme_default", "topside", "Default theme."),
-            (
+            Option("expanded_quicklinks_size", 8, "Number of quicklinks to show as expanded in navi bar"),
+            Option("theme_default", "topside", "Default theme."),
+            Option(
                 "serve_files",
                 {},
                 """
@@ -447,14 +549,16 @@ options_no_group_name = {
          from the filesystem as url .../+serve/<name>/...
          """,
             ),
-            (
+            Option(
                 "supplementation_item_names",
                 [_("Discussion")],
                 "List of names of the supplementation (sub)items [Unicode]",
             ),
-            ("interwiki_preferred", [], "In dialogues, show those wikis at the top of the list [list of Unicode]."),
-            ("trail_size", 5, "Number of items in the trail of recently visited items"),
-            (
+            Option(
+                "interwiki_preferred", [], "In dialogues, show those wikis at the top of the list [list of Unicode]."
+            ),
+            Option("trail_size", 5, "Number of items in the trail of recently visited items"),
+            Option(
                 "item_views",
                 [
                     # (endpointname, label, title, check_item_exists
@@ -479,84 +583,85 @@ options_no_group_name = {
                 ],
                 "list of edit bar entries (list of tuples (endpoint, label, title, exists))",
             ),
-            ("show_hosts", True, "if True, show host names and IPs. Set to False to hide them."),
-            ("show_interwiki", False, "if True, let the theme display your interwiki name"),
-            ("show_names", True, "if True, show user names in the revision history. Set to False to hide them."),
-            ("show_section_numbers", False, "show section numbers in headings by default"),
-            ("show_rename_redirect", False, "if True, offer creation of redirect pages when renaming wiki pages"),
-            ("template_dirs", [], "list of directories with templates that will override theme and base templates."),
+            Option("show_hosts", True, "if True, show host names and IPs. Set to False to hide them."),
+            Option("show_interwiki", False, "if True, let the theme display your interwiki name"),
+            Option("show_names", True, "if True, show user names in the revision history. Set to False to hide them."),
+            Option("show_section_numbers", False, "show section numbers in headings by default"),
+            Option("show_rename_redirect", False, "if True, offer creation of redirect pages when renaming wiki pages"),
+            Option(
+                "template_dirs", [], "list of directories with templates that will override theme and base templates."
+            ),
         ),
     ),
     # ==========================================================================
-    "editor": (
+    "editor": OptionsGroup(
         "Editor",
         None,
         (
-            (
-                "edit_locking_policy",
-                "lock",
-                "Editor locking policy: None or 'lock'",
+            Option(
+                "edit_locking_policy", "lock", "Editor locking policy: None or 'lock'"
             ),  # 'warn' as in 1.9.x is not supported
-            ("edit_lock_time", 10, "Time, in minutes, to hold or renew edit lock at start of edit or preview"),
+            Option("edit_lock_time", 10, "Time, in minutes, to hold or renew edit lock at start of edit or preview"),
             # ('item_license', '', 'not used: maybe page_license_enabled from 1.9.x; if set, show the license item within the editor. [Unicode]'),
-            # ('edit_ticketing', True, 'not used: maybe a remnant of https://moinmo.in/TicketSystem'),
         ),
     ),
     # ==========================================================================
-    "paging": (
+    "paging": OptionsGroup(
         "Paging",
         None,
-        (("results_per_page", 50, "Number of results to be shown on a single page in pagination"),),
+        (Option("results_per_page", 50, "Number of results to be shown on a single page in pagination"),),
     ),
     # ==========================================================================
-    "data": (
+    "data": OptionsGroup(
         "Data Storage",
         None,
         (
-            ("data_dir", "./data/", "Path to the data directory."),
-            ("plugin_dirs", [], "Plugin directories."),
-            ("interwiki_map", {}, "Dictionary of wiki_name -> wiki_url"),
-            (
+            Option("wikiconfig_dir", "wiki", "Path to the wiki folder containing the wiki configuration."),
+            Option("wiki_local_dir", "wiki_local", "Path to the local wiki data."),
+            Option("data_dir", "data", "Path to the data directory."),
+            Option("plugin_dirs", [], "Plugin directories."),
+            Option("interwiki_map", {}, "Dictionary of wiki_name -> wiki_url"),
+            Option(
                 "namespace_mapping",
                 None,
                 "A list of tuples, each tuple containing: Namespace identifier, backend name. "
                 + "E.g.: [('', 'default')), ].",
             ),
-            (
+            Option(
                 "backend_mapping",
                 None,
                 "A dictionary that maps backend names to backends. " + "E.g.: {'default': Backend(), }.",
             ),
-            (
+            Option(
                 "acl_mapping",
                 None,
                 "This needs to point to a list of tuples, each tuple containing: name prefix, acl protection to be applied to matching items. "
                 + "E.g.: [('', dict(default='All:read,write,create,admin')), ].",
             ),
-            ("mimetypes_to_index_as_empty", [], "List of mimetypes which are indexed as though they were empty."),
+            Option("mimetypes_to_index_as_empty", [], "List of mimetypes which are indexed as though they were empty."),
         ),
     ),
     # ==========================================================================
-    "items": (
+    "items": OptionsGroup(
         "Special Item Names",
         None,
         (
-            (
+            Option(
                 "default_root",
                 "Home",
                 "Default root, use this value in case no match is found in root_mapping. [Unicode]",
             ),
-            ("root_mapping", {}, "mapping of namespaces to unique root items."),
+            Option("root_mapping", {}, "mapping of namespaces to unique root items."),
             # the following regexes should match the complete name when used in free text
             # the group 'all' shall match all, while the group 'key' shall match the key only
             # e.g. FooGroup -> group 'all' ==  FooGroup, group 'key' == Foo
             # moin's code will add ^ / $ at beginning / end when needed
-            (
+            Option(
                 "item_dict_regex",
                 r"(?P<all>(?P<key>\S+)Dict)",
                 "Item names exactly matching this regex are regarded as items containing variable dictionary definitions [Unicode]",
             ),
-            (
+            Option(
                 "item_group_regex",
                 r"(?P<all>(?P<key>\S+)Group)",
                 "Item names exactly matching this regex are regarded as items containing group definitions [Unicode]",
@@ -564,17 +669,17 @@ options_no_group_name = {
         ),
     ),
     # ==========================================================================
-    "user": (
+    "user": OptionsGroup(
         "User Preferences",
         None,
         (
-            (
+            Option(
                 "user_defaults",
                 {
                     NAME: [],
                     DISPLAY_NAME: None,
                     EMAIL: None,
-                    CSS_URL: None,
+                    CSS_FILE: None,
                     ISO_8601: False,
                     MAILTO_AUTHOR: False,
                     EDIT_ON_DOUBLECLICK: False,
@@ -604,19 +709,21 @@ options_no_group_name = {
                 },
                 "Default attributes of the user object",
             ),
+            Option("user_use_gravatar", False, "Use gravatar for moin wiki user"),
+            Option("user_gravatar_default_img", "blank", "Default image for user gravatar"),
         ),
     ),
     # ==========================================================================
-    "various": (
+    "various": OptionsGroup(
         "Various",
         None,
         (
             # ('bang_meta', True, 'if True, enable {{{#!NoWikiName}}} markup'),
-            ("config_check_enabled", False, "if True, check configuration for unknown settings."),
-            ("timezone_default", "UTC", "Default time zone."),
-            ("locale_default", "en_US", "Default locale for user interface and content."),
+            Option("config_check_enabled", False, "if True, check configuration for unknown settings."),
+            Option("timezone_default", "UTC", "Default time zone."),
+            Option("locale_default", "en_US", "Default locale for user interface and content."),
             # ('log_remote_addr', True, "if True, log the remote IP address (and maybe hostname)."),
-            (
+            Option(
                 "log_reverse_dns_lookups",
                 True,
                 "if True, do a reverse DNS lookup on page SAVE. If your DNS is broken, set this to False to speed up SAVE.",
@@ -624,27 +731,32 @@ options_no_group_name = {
             # some dangerous mimetypes (we don't use "content-disposition: inline" for them when a user
             # downloads such data, because the browser might execute e.g. Javascript contained
             # in the HTML and steal your moin session cookie or do other nasty stuff)
-            (
+            Option(
                 "mimetypes_xss_protect",
                 ["text/html", "application/x-shockwave-flash", "application/xhtml+xml"],
                 '"content-disposition: inline" is not used for downloads of such data',
             ),
             # ('refresh', None, "refresh = (minimum_delay_s, targets_allowed) enables use of '#refresh 5 PageName' processing instruction, targets_allowed must be either 'internal' or 'external'"),
-            ("siteid", "MoinMoin", None),  # XXX just default to some existing module name to
+            Option("siteid", "MoinMoin", "Id of the wiki site"),  # XXX just default to some existing module name to
             # make plugin loader etc. work for now
-            ("contenttype_disabled", [], "List of disabled content types. Ignored if contenttype_enabled is set."),
-            (
+            Option(
+                "contenttype_disabled", [], "List of disabled content types. Ignored if contenttype_enabled is set."
+            ),
+            Option(
                 "contenttype_enabled",
                 [],
                 "List of available content types for new items. Default: [] (all types enabled).",
             ),
-            ("content_security_policy", "", "Content security policy."),
-            (
+            Option("content_security_policy", "", "Content security policy."),
+            Option(
                 "content_security_policy_report_only",
                 "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self';",
                 "Content security policy in report-only mode.",
             ),
-            ("content_security_policy_limit_per_day", 100, "Limit of reports logged per day."),
+            Option("content_security_policy_limit_per_day", 100, "Limit of reports logged per day."),
+            Option("allow_style_attributes", False, "Allow style attributes in HTML or MarkDown content"),
+            # admin emails
+            Option("admin_emails", [], 'Administrator email addresses, e.g. ["admin <admin@example.org>"]'),
         ),
     ),
 }
@@ -670,71 +782,52 @@ options_no_group_name = {
 # you can use the DefaultExpression class, see 'auth' above for example.
 #
 #
-options = {
-    "acl": (
+
+options: dict[str, OptionsGroup] = {
+    "acl": OptionsGroup(
         "Access Control Lists",
         "ACLs control who may do what.",
         (
-            ("functions", "", "Access Control List for functions."),
-            ("rights_contents", ACL_RIGHTS_CONTENTS, "Valid tokens for right sides of content ACL entries."),
-            ("rights_functions", ACL_RIGHTS_FUNCTIONS, "Valid tokens for right sides of function ACL entries."),
+            Option("functions", "", "Access Control List for functions."),
+            Option("rights_contents", ACL_RIGHTS_CONTENTS, "Valid tokens for right sides of content ACL entries."),
+            Option("rights_functions", ACL_RIGHTS_FUNCTIONS, "Valid tokens for right sides of function ACL entries."),
         ),
     ),
-    "ns": (
-        "Storage Namespaces",
-        "Storage namespaces can be defined for all sorts of data. "
-        "All items sharing a common namespace as prefix are then stored within the same backend. "
-        "The common prefix for all data is ''.",
-        (
-            (
-                "content",
-                "/",
-                "All content is by default stored below /, hence the prefix is ''.",
-            ),  # Not really necessary. Just for completeness.
-            (
-                "user_profile",
-                "userprofiles/",
-                "User profiles (i.e. user data, not their homepage) are stored in this namespace.",
-            ),
-            ("user_homepage", "users/", "All user homepages are stored in this namespace."),
-        ),
-    ),
-    "user": (
+    "user": OptionsGroup(
         "User",
         None,
         (
-            ("email_unique", True, "if True, check email addresses for uniqueness and don't accept duplicates."),
-            (
+            Option("email_unique", True, "if True, check email addresses for uniqueness and don't accept duplicates."),
+            Option(
                 "email_verification",
                 False,
                 "if True, require a new user to verify his or her email address before the first login.",
             ),
-            (
+            Option(
                 "homewiki",
                 "Self",
                 "interwiki name of the wiki where the user home pages are located [Unicode] - useful if you have ''many'' users. You could even link to nonwiki \"user pages\" if the wiki username is in the target URL.",
             ),
-            ("use_gravatar", False, "if True, gravatar.com will be used to find User's avatar"),
-            ("gravatar_default_img", "blank", "default image if email not registered at gravatar.com."),
+            Option("use_gravatar", False, "if True, gravatar.com will be used to find User's avatar"),
+            Option("gravatar_default_img", "blank", "default image if email not registered at gravatar.com."),
         ),
     ),
-    "mail": (
+    "mail": OptionsGroup(
         "Mail",
-        "These settings control outgoing and incoming email from and to the wiki.",
+        "These settings control outgoing email from the wiki.",
         (
-            ("from", None, "Used as From: address for generated mail. [Unicode]"),
-            ("username", None, "Username for SMTP server authentication (None = don't use auth)."),
-            ("password", None, "Password for SMTP server authentication (None = don't use auth)."),
-            ("smarthost", None, "Address of SMTP server to use for sending mail (None = don't use SMTP server)."),
-            ("sendmail", None, "sendmail command to use for sending mail (None = don't use sendmail)"),
+            Option("from", None, "Used as From: address for generated mail. [Unicode]"),
+            Option("username", None, "Username for SMTP server authentication (None = don't use auth)."),
+            Option("password", None, "Password for SMTP server authentication (None = don't use auth)."),
+            Option("smarthost", None, "Address of SMTP server to use for sending mail (None = don't use SMTP server)."),
         ),
     ),
-    "registration": (
+    "registration": OptionsGroup(
         "Registration",
         "These settings control registration options",
         (
-            ("only_by_superuser", False, "True is recommended value for public wikis on the internet."),
-            (
+            Option("only_by_superuser", False, "True is recommended value for public wikis on the internet."),
+            Option(
                 "hint",
                 _("To request an account, see bottom of Home page."),
                 "message on login page when only_by_superuser is True",
@@ -744,10 +837,9 @@ options = {
 }
 
 
-def _add_options_to_defconfig(opts, addgroup=True):
-    for groupname in opts:
-        group_short, group_doc, group_opts = opts[groupname]
-        for name, default, doc in group_opts:
+def _add_options_to_defconfig(opts: dict[str, OptionsGroup], addgroup: bool = True) -> None:
+    for groupname, options_group in opts.items():
+        for name, default, _doc in options_group.options:
             if addgroup:
                 name = groupname + "_" + name
             if isinstance(default, DefaultExpression):

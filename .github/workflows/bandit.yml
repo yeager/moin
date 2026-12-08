@@ -23,23 +23,23 @@ jobs:
     timeout-minutes: 3
 
     steps:
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v6
         with:
-          python-version: 3.12
+          python-version: 3.14
 
       - name: Install Bandit
         shell: bash
         run: pip install bandit[sarif]
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Run Bandit
         shell: bash
         run: bandit -c pyproject.toml -r src/moin -f sarif -o results.sarif || true
 
       - name: Upload SARIF file
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: results.sarif

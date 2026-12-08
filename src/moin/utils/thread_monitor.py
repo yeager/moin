@@ -8,7 +8,6 @@ Call activate_hook() as early as possible in program execution. Then you can
 trigger the output of tracebacks of all threads by calling trigger_dump().
 """
 
-
 __all__ = "activate_hook trigger_dump dump_regularly".split()
 
 
@@ -41,10 +40,10 @@ class Monitor:
         dumpfile = dumpfile or sys.stderr
         cur_frames = sys._current_frames()
         for i in cur_frames:
-            f = StringIO()
-            print(f"\nDumping thread (id {i}):", file=f)
-            traceback.print_stack(cur_frames[i], file=f)
-            dumpfile.write(f.getvalue())
+            with StringIO() as f:
+                print(f"\nDumping thread (id {i}):", file=f)
+                traceback.print_stack(cur_frames[i], file=f)
+                dumpfile.write(f.getvalue())
 
     def hook_enabled(self):
         """Return True if the thread monitor hook is enabled."""

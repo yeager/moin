@@ -8,16 +8,18 @@ General helper functions that are not directly wiki-related.
 
 from __future__ import annotations
 
+from typing import TypeVar
+
+import os.path
 import pickle
 import re
+
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from importlib import import_module
 from io import BytesIO
 from moin.error import ConfigurationError
-from xstatic.main import XStatic
 
-
-# Set pickle protocol; see http://docs.python.org/lib/node64.html
+# Set pickle protocol; see https://docs.python.org/lib/node64.html
 PICKLE_PROTOCOL = pickle.HIGHEST_PROTOCOL
 
 
@@ -25,8 +27,8 @@ PICKLE_PROTOCOL = pickle.HIGHEST_PROTOCOL
 # XML helper functions
 #############################################################################
 
-g_xmlIllegalCharPattern = re.compile("[\x01-\x08\x0B-\x0D\x0E-\x1F\x80-\xFF]")
-g_undoUtf8Pattern = re.compile("\xC2([^\xC2])")
+g_xmlIllegalCharPattern = re.compile("[\x01-\x08\x0b-\x0d\x0e-\x1f\x80-\xff]")
+g_undoUtf8Pattern = re.compile("\xc2([^\xc2])")
 g_cdataCharPattern = re.compile("[&<'\"]")
 g_textCharPattern = re.compile("[&<]")
 g_charToEntity = {"&": "&amp;", "<": "&lt;", "'": "&apos;", '"': "&quot;"}
@@ -57,6 +59,29 @@ def TranslateText(text):
 #############################################################################
 # Misc
 #############################################################################
+
+T = TypeVar("T")
+
+
+def contain_identical_values(seq1: Sequence[T], seq2: Sequence[T]) -> bool:
+    """
+    Return True, if both sequences consist of identical values.
+    """
+    return set(seq1) == set(seq2)
+
+
+def split_string(value: str, separator: str = ",") -> list[str]:
+    """
+    Split a string value into a list of substrings based on the provided
+    separator.
+
+    Whitespace characters around each substring found when splitting the
+    input string will be removed. Duplicates and empty strings will
+    be removed from the resulting list. The order of first occurrance
+    in the input string will be preserved.
+    """
+    values = [stripped for elem in value.split(separator) if (stripped := elem.strip())]
+    return list(dict.fromkeys(values))
 
 
 def rangelist(numbers):
@@ -108,14 +133,10 @@ def get_xstatic_module_path_map(
     module_names: list[str], root_url: str = "/static", provider: str = "local", protocol: str = "http"
 ) -> dict[str, str]:
     path_map: dict[str, str] = {}
-    for name in module_names:
-        module_name = f"xstatic.pkg.{name}"
-        try:
-            module = import_module(module_name)
-        except ModuleNotFoundError as exc:
-            raise ConfigurationError(
-                f'The Python module "{module_name}" could not be found - check your configuration'
-            ) from exc
-        xs = XStatic(module, root_url, provider, protocol)
-        path_map[xs.name] = xs.base_dir  # type: ignore
+    xstatic_base_path = os.path.normpath(os.path.join(__file__, "..", "..", "xstatic"))
+    for module_name in module_names:
+        base_path = os.path.join(xstatic_base_path, module_name)
+        if not os.path.exists(base_path):
+            raise ConfigurationError(f'The Python module "{module_name}" could not be found - check your configuration')
+        path_map[module_name] = base_path
     return path_map

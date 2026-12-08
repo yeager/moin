@@ -2,39 +2,45 @@
 # Copyright: 2006-2008 MoinMoin:ThomasWaldmann
 # Copyright: 2007 MoinMoin:ReimarBauer
 # Copyright: 2008-2010 MoinMoin:BastianBlank
-# Copyright: 2024 MoinMoin:UlrichB
+# Copyright: 2024-2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
 MoinMoin - MoinWiki input converter.
 """
 
+from __future__ import annotations
+
+from typing import Any, Final, TYPE_CHECKING
+
 import re
 
 from flask import request
-from urllib.parse import urlencode
+from urllib.parse import urlencode, unquote
 
 from moin.constants.contenttypes import CHARSET
 from moin.constants.misc import URI_SCHEMES
+from moin.i18n import _
+from moin.log import getLogger
 from moin.utils.iri import Iri
-from moin.utils.tree import moin_page, xlink, xinclude, html
+from moin.utils.tree import html, moin_page, xinclude, xlink, xml
 from moin.utils.interwiki import is_known_wiki
 from moin.utils.mime import Type, type_moin_document, type_moin_wiki
-from moin.i18n import _
 
 from ._args import Arguments
 from ._args_wiki import parse as parse_arguments, object_re
 from ._wiki_macro import ConverterMacro
-from ._util import decode_data, normalize_split_text, _Iter, _Stack
+from ._util import decode_data, normalize_split_text, _Iter
 from . import default_registry
 
-from moin import log
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 class _TableArguments:
-    rules = r"""
+    rules: Final = r"""
     (?:
         - (?P<number_columns_spanned> \d+)
         |
@@ -90,7 +96,7 @@ class _TableArguments:
             else:
                 args.positional.append(value)
         elif key:
-            logging.warning(f"No value supplied for {key} attribute, ignored.")
+            logger.warning(f"No value supplied for {key} attribute, ignored.")
 
     def number_columns_spanned_repl(self, args, number_columns_spanned):
         args.keyword["number-columns-spanned"] = int(number_columns_spanned)
@@ -136,11 +142,12 @@ class _TableArguments:
 
 
 class Converter(ConverterMacro):
-    @classmethod
-    def factory(cls, input, output, **kw):
-        return cls()
 
-    def __call__(self, data, contenttype=None, arguments=None):
+    @classmethod
+    def factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
+
+    def __call__(self, data: Any, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
         text = decode_data(data, contenttype)
         lines = normalize_split_text(text)
         iter_content = _Iter(lines)
@@ -366,7 +373,7 @@ class Converter(ConverterMacro):
             element = moin_page.p()
             stack.push(element)
         elif stack.top_check("p") or len(stack.top()):
-            # we are in a paragraph or multi-line list item, don't loose the whitespace
+            # we are in a paragraph or multi-line list item, don't lose the whitespace
             stack.top_append("\n")
         self.parse_inline(text, stack, self.inline_re)
 
@@ -495,7 +502,7 @@ class Converter(ConverterMacro):
             if list_definition_text:
                 element_label = moin_page.list_item_label()
                 stack.top_append(element_label)
-                new_stack = _Stack(element_label, iter_content=iter_content)
+                new_stack = self.make_stack(element_label, iter_content=iter_content)
 
                 self.parse_inline(list_definition_text, new_stack, self.inline_re)
             if not list_definition_text or text:
@@ -504,7 +511,7 @@ class Converter(ConverterMacro):
                 element_body.level, element_body.type = level, type
 
                 stack.push(element_body)
-                new_stack = _Stack(element_body, iter_content=iter_content)
+                new_stack = self.make_stack(element_body, iter_content=iter_content)
         else:
             new_stack = stack
 
@@ -630,12 +637,19 @@ class Converter(ConverterMacro):
 
     def inline_size_repl(self, stack, size, size_begin=None, size_end=None):
         if size_begin:
-            size = "120%" if size[1] == "+" else "85%"
-            attrib = {moin_page.font_size: size}
+            size_elem = "moin-big" if size[1] == "+" else "moin-small"
+            attrib = {html.class_: size_elem}
             elem = moin_page.span(attrib=attrib)
             stack.push(elem)
-        else:
+        elif stack and stack.top_check("span"):
             stack.pop()
+        else:
+            msg = f"unbalanced use of moin size element {size}"
+            logger.warning(msg)
+            try:
+                self.log(msg, "warning")
+            except RuntimeError:  # CLI call has no valid request context
+                pass
 
     inline_strike = r"""
         (?P<strike>
@@ -662,8 +676,7 @@ class Converter(ConverterMacro):
     """
 
     def inline_subscript_repl(self, stack, subscript, subscript_text):
-        attrib = {moin_page.baseline_shift: "sub"}
-        elem = moin_page.span(attrib=attrib, children=[subscript_text])
+        elem = moin_page.sub(children=[subscript_text])
         stack.top_append(elem)
 
     inline_superscript = r"""
@@ -675,8 +688,7 @@ class Converter(ConverterMacro):
     """
 
     def inline_superscript_repl(self, stack, superscript, superscript_text):
-        attrib = {moin_page.baseline_shift: "super"}
-        elem = moin_page.span(attrib=attrib, children=[superscript_text])
+        elem = moin_page.sup(children=[superscript_text])
         stack.top_append(elem)
 
     inline_underline = r"""
@@ -724,9 +736,7 @@ class Converter(ConverterMacro):
             )?
             \]\]
         )
-    """ % dict(
-        uri_schemes="|".join(URI_SCHEMES)
-    )
+    """ % dict(uri_schemes="|".join(URI_SCHEMES))
 
     def inline_link_repl(
         self,
@@ -780,17 +790,13 @@ class Converter(ConverterMacro):
                 link_item, fragment = link_item.rsplit("#", 1)
             else:
                 link_item, fragment = link_item, None
-            if "?" in link_item:
-                path, link_query = link_item.rsplit("?", 1)
-                query.insert(0, link_query)
-            else:
-                path, link_query = link_item, None
+            path = link_item
             if query:
                 query = "&" + "&".join(query)
             else:
                 query = None
             target = Iri(scheme="wiki.local", path=path, query=query, fragment=fragment)
-            text = link_item
+            text = unquote(link_item)
         else:
             target = Iri(link_url)
             text = link_url
@@ -836,10 +842,10 @@ class Converter(ConverterMacro):
 
     def inline_nowiki_repl(self, stack, nowiki, nowiki_text=None, nowiki_text_backtick=None):
         if nowiki_text is not None:
-            return stack.top_append(moin_page.samp(children=[nowiki_text]))
+            return stack.top_append(moin_page.code(children=[nowiki_text]))
         # we must pass empty strings for moinwiki in > out conversions (@``DATE@ must not be converted to @DATE@)
         elif nowiki_text_backtick is not None:
-            return stack.top_append(moin_page.code(children=[nowiki_text_backtick]))
+            return stack.top_append(moin_page.literal(children=[nowiki_text_backtick]))
 
     inline_object = r"""
         (?P<object>
@@ -871,19 +877,22 @@ class Converter(ConverterMacro):
         )
     """
 
+    inline_object_attr_whitelist: Final[tuple[str, ...]] = ("width", "height", "class")
+
     def inline_object_repl(self, stack, object, object_url=None, object_item=None, object_text=None, object_args=None):
-        """Handles objects transcluded within the page."""
+        """
+        Handles objects transcluded within the page.
+        """
         if object_args:
             args = parse_arguments(object_args, parse_re=object_re).keyword
         else:
             args = {}
         query_keys = {}
         attrib = {}
-        whitelist = ["width", "height", "class"]
         for attr, value in args.items():
             if attr.startswith("&"):
                 query_keys[attr[1:]] = value
-            elif attr in whitelist:
+            elif attr in self.inline_object_attr_whitelist:
                 attrib[html(attr)] = value
         if object_text:
             attrib[html.alt] = object_text
@@ -991,11 +1000,11 @@ class Converter(ConverterMacro):
                     if no_errors:
                         add_attr_to_style(element.attrib, value)
                 elif key == "tableid":
-                    table.attrib[moin_page("id")] = value
+                    table.attrib[xml.id] = value
                 elif key == "rowid":
-                    row.attrib[moin_page("id")] = value
+                    row.attrib[xml.id] = value
                 elif key == "id":
-                    element.attrib[moin_page("id")] = value
+                    element.attrib[xml.id] = value
                 elif key == "number-columns-spanned":
                     element.attrib[moin_page(key)] = value
                 elif key == "number-rows-spanned":
@@ -1073,7 +1082,7 @@ class Converter(ConverterMacro):
         """
         data = {str(k): v for k, v in match.groupdict().items() if v is not None}
         func = f"{prefix}_{match.lastgroup}_repl"
-        # logging.debug("calling %s(%r, %r)" % (func, args, data))
+        # logger.debug("calling %s(%r, %r)" % (func, args, data))
         getattr(self, func)(*args, **data)
 
     def parse_block(self, iter_content, arguments):
@@ -1084,7 +1093,7 @@ class Converter(ConverterMacro):
                     attrib[moin_page(key)] = value
 
         body = moin_page.body(attrib=attrib)
-        stack = _Stack(body, iter_content=iter_content)
+        stack = self.make_stack(body, iter_content=iter_content)
 
         for line in iter_content:
             data = {str(k): v for k, v in self.indent_re.match(line).groupdict().items() if v is not None}
@@ -1093,14 +1102,20 @@ class Converter(ConverterMacro):
         return body
 
     def parse_inline(self, text, stack, inline_re):
-        """Recognize inline elements within the given text"""
+        """
+        Recognize inline elements within the given text
+        """
 
         pos = 0
         for match in inline_re.finditer(text):
             # Handle leading text
-            stack.top_append_ifnotempty(text[pos : match.start()])
-            pos = match.end()
-
+            try:
+                stack.top_append_ifnotempty(text[pos : match.start()])
+            except IndexError:
+                self.log(f"Error processing inline element '{text}' with markup tag '{match.group(0)}'", "error")
+                continue
+            finally:
+                pos = match.end()
             self._apply(match, "inline", stack)
 
         # Handle trailing text
@@ -1112,7 +1127,7 @@ class Converter(ConverterMacro):
         """
         p = moin_page.p()
         iter_content = _Iter(text)
-        stack = _Stack(p, iter_content=iter_content)
+        stack = self.make_stack(p, iter_content=iter_content)
         self.parse_inline(text, stack, self.inline_re)
         return p
 

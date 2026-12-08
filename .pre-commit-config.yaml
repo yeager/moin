@@ -1,14 +1,30 @@
 repos:
+-   repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+    -   id: trailing-whitespace
+        exclude: |
+          (?x)(
+            ^src/moin/static/js/.*\.min\.js|
+            ^src/moin/xstatic/
+          )
+    -   id: end-of-file-fixer
+        exclude: |
+          (?x)(
+            ^src/moin/static/js/.*\.min\.js|
+            ^src/moin/help/help-common/.*\.data|
+            ^src/moin/xstatic/
+          )
 - repo: https://github.com/psf/black
-  rev: 24.10.0
+  rev: 26.1.0
   hooks:
   - id: black
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.9.3
+  rev: v0.15.0
   hooks:
   - id: ruff
 - repo: https://github.com/PyCQA/bandit
-  rev: 1.8.2
+  rev: 1.9.3
   hooks:
   - id: bandit
     args: ["-c", "pyproject.toml"]

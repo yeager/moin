@@ -7,7 +7,12 @@ MoinMoin - Archives converter (e.g., zip, tar)
 Make a DOM tree representation of an archive (i.e., list its contents in a table).
 """
 
+from __future__ import annotations
 
+from typing import Any, IO, TYPE_CHECKING
+from typing_extensions import override
+
+from abc import abstractmethod
 from datetime import datetime
 import tarfile
 import zipfile
@@ -15,17 +20,22 @@ import zipfile
 from . import default_registry
 from ._table import TableMixin
 
+from moin.converters.base import ConverterBase
 from moin.i18n import _
+from moin.log import getLogger
 from moin.utils import utcfromtimestamp
 from moin.utils.iri import Iri
 from moin.utils.tree import moin_page, xlink
 from moin.utils.mime import Type, type_moin_document
-from moin.utils.interwiki import CompositeName
+from moin.utils.names import CompositeName
 from moin.constants.keys import NAME, NAMESPACE, NAME_EXACT
 
-from moin import log
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from moin.storage.middleware.indexing import Revision
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 class ArchiveException(Exception):
@@ -34,17 +44,17 @@ class ArchiveException(Exception):
     """
 
 
-class ArchiveConverter(TableMixin):
+class ArchiveConverter(ConverterBase, TableMixin):
     """
     Base class for archive converters, convert an archive to a DOM table
     with an archive listing.
     """
 
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def process_name(self, member_name):
+    def process_name(self, member_name: str):
         attrib = {
             xlink.href: Iri(scheme="wiki", authority="", path="/" + self.fullname, query=f"do=get&member={member_name}")
         }
@@ -56,11 +66,11 @@ class ArchiveConverter(TableMixin):
     def process_size(self, size):
         return str(size)
 
-    def __call__(self, rev, contenttype=None, arguments=None):
-        fqname = CompositeName(rev.meta[NAMESPACE], NAME_EXACT, rev.meta[NAME][0])
+    def __call__(self, revision: Revision, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
+        fqname = CompositeName(revision.meta[NAMESPACE], NAME_EXACT, revision.meta[NAME][0])
         self.fullname = fqname.fullname
         try:
-            contents = self.list_contents(rev.data)
+            contents = self.list_contents(revision.data)
             contents = [
                 (self.process_size(size), self.process_datetime(dt), self.process_name(name))
                 for size, dt, name in contents
@@ -69,12 +79,13 @@ class ArchiveConverter(TableMixin):
             body = moin_page.body(children=(table,))
             return moin_page.page(children=(body,))
         except ArchiveException as err:
-            logging.exception("An exception within archive file handling occurred:")
+            logger.exception("An exception within archive file handling occurred:")
             # XXX we also use a table for error reporting, could be
             # something more adequate, though:
             return self.build_dom_table([[str(err)]])
 
-    def list_contents(self, fileobj):
+    @abstractmethod
+    def list_contents(self, fileobj: IO[bytes]) -> list[tuple[int, datetime, str]]:
         """
         Analyze the archive we get as fileobj and return data for table rendering.
 
@@ -92,14 +103,24 @@ class TarConverter(ArchiveConverter):
     Support listing tar files.
     """
 
-    def list_contents(self, fileobj):
+    @override
+    def list_contents(self, fileobj: IO[bytes]) -> list[tuple[int, datetime, str]]:
         try:
-            rows = []
+            rows: list[tuple[int, datetime, str]] = []
             tf = tarfile.open(fileobj=fileobj, mode="r")
             for tinfo in tf.getmembers():
                 if tinfo.isfile():
                     # display only normal files, not directories
-                    rows.append((tinfo.size, utcfromtimestamp(tinfo.mtime), tinfo.name))
+                    try:
+                        dt = utcfromtimestamp(tinfo.mtime)
+                    except (OSError, OverflowError, ValueError):
+                        # mtime is user-controlled inside tar; huge or
+                        # negative values cause datetime.fromtimestamp to
+                        # raise OSError/OverflowError – treat as invalid
+                        # entry rather than crashing listing (parallel to
+                        # zip date_time ValueError handling)
+                        continue
+                    rows.append((tinfo.size, dt, tinfo.name))
             return rows
         except tarfile.TarError as err:
             raise ArchiveException(str(err))
@@ -110,14 +131,22 @@ class ZipConverter(ArchiveConverter):
     Support listing zip files.
     """
 
-    def list_contents(self, fileobj):
+    @override
+    def list_contents(self, fileobj: IO[bytes]) -> list[tuple[int, datetime, str]]:
         try:
-            rows = []
+            rows: list[tuple[int, datetime, str]] = []
             zf = zipfile.ZipFile(fileobj, mode="r")
-            for zinfo in zf.filelist:
-                if not (zinfo.file_size == 0 and zinfo.filename.endswith("/")):
+            for zinfo in zf.infolist():
+                if not zinfo.is_dir():
                     # display only normal files, not directories
-                    rows.append((zinfo.file_size, datetime(*zinfo.date_time), zinfo.filename))  # y,m,d,h,m,s
+                    # validate date_time fields before constructing datetime;
+                    # zinfo.date_time may contain invalid values (e.g. month=0)
+                    # from crafted zip archives, which would raise ValueError
+                    try:
+                        dt = datetime(*zinfo.date_time)
+                    except (ValueError, TypeError):
+                        dt = datetime.min
+                    rows.append((zinfo.file_size, dt, zinfo.filename))  # y,m,d,h,m,s
             return rows
         except (RuntimeError, zipfile.BadZipfile) as err:
             # RuntimeError is raised by zipfile stdlib module in case of

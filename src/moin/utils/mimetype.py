@@ -6,11 +6,19 @@
 MoinMoin - MIME type support.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import mimetypes
 
 import pygments.lexers
 
 from moin.constants.contenttypes import PARSER_TEXT_MIMETYPE
+
+if TYPE_CHECKING:
+    from moin.config import WikiConfigProtocol
+    from typing_extensions import Self
 
 # Prevent unexpected results on Windows.
 # See https://bugs.python.org/issue10551
@@ -60,6 +68,9 @@ MIMETYPES_MORE = {
     ".targz": "application/x-gtar",
 }
 
+# Extensions we deliberately assigned a MIME type to above; Pygments must not override these.
+_MIMETYPES_EXPLICIT = frozenset(MIMETYPES_MORE)
+
 # Add all MIME type patterns from Pygments
 for name, short, patterns, mime in pygments.lexers.get_all_lexers():
     for pattern in patterns:
@@ -67,7 +78,12 @@ for name, short, patterns, mime in pygments.lexers.get_all_lexers():
             if pattern in ("*.txt",):
                 # Some Pygments lexers claim *.txt for types other than text/plain; skip those.
                 continue
-            MIMETYPES_MORE[pattern[1:]] = mime[0]
+            ext = pattern[1:]
+            if ext in _MIMETYPES_EXPLICIT:
+                # Don't let a Pygments lexer override a MIME type we picked deliberately,
+                # e.g. pygments/pygments#3093 made the XML lexer claim *.svg.
+                continue
+            MIMETYPES_MORE[ext] = mime[0]
 
 for ext, mimetype in sorted(MIMETYPES_MORE.items()):
     mimetypes.add_type(mimetype, ext, True)
@@ -79,6 +95,10 @@ MIMETYPES_sanitize_mapping = {
     ("application", "x-tex"): ("text", "tex"),
     ("application", "javascript"): ("text", "javascript"),
     ("application", "x-dos-batch"): ("text", "bat"),
+    # Non-standard MIME types used on some platforms
+    # ref: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/MIME_types/Common_types
+    ("application", "x-gzip"): ("application", "gzip"),  # Windows, macOS
+    ("application", "x-zip-compressed"): ("application", "zip"),  # Windows
 }
 
 MIMETYPES_spoil_mapping = {}  # inverse mapping of above
@@ -87,27 +107,36 @@ for _key, _value in MIMETYPES_sanitize_mapping.items():
 
 
 class MimeType:
-    """Represents a MIME type such as text/plain."""
+    """
+    Represents a MIME type such as text/plain.
+    """
 
-    def __init__(self, mimestr=None, filename=None):
-        self.major = self.minor = None  # sanitized mime type and subtype
-        self.params = {}  # parameters like "charset" or others
+    def __init__(self, mimestr: str) -> None:
+        self.major: str | None = None  # sanitized mime type
+        self.minor: str | None = None  # sanitized subtype
+        self.params: dict[str, str] = {}  # parameters like "charset" or others
         self.charset = None  # this stays None until we know for sure!
         self.raw_mimestr = mimestr
-        self.filename = filename
         if mimestr:
             self.parse_mimetype(mimestr)
-        elif filename:
-            self.parse_filename(filename)
 
-    def parse_filename(self, filename):
+    @classmethod
+    def from_filename(cls, filename: str) -> Self:
         mtype, encoding = mimetypes.guess_type(filename)
-        if mtype is None:
-            mtype = "application/octet-stream"
-        self.parse_mimetype(mtype)
+        if (not mtype) or (mtype not in ("application/x-tar", "application/x-gtar") and encoding):
+            if encoding == "bzip2":
+                mtype = "application/x-bzip2"
+            elif encoding == "gzip":
+                mtype = "application/gzip"
+            elif encoding == "xz":
+                mtype = "application/x-xz"
+            else:
+                mtype = "application/octet-stream"
+        return cls(mtype)
 
-    def parse_mimetype(self, mimestr):
-        """Parse a Content-Type-like string into components.
+    def parse_mimetype(self, mimestr: str) -> None:
+        """
+        Parse a Content-Type-like string into components.
 
         Also accepts abbreviated forms such as "wiki".
         """
@@ -130,8 +159,9 @@ class MimeType:
             self.charset = self.params["charset"].lower()
         self.sanitize()
 
-    def parse_format(self, format):
-        """Map on-page #format values to a sanitized (major, minor) MIME type tuple.
+    def parse_format(self, format: str) -> tuple[str, str]:
+        """
+        Map on-page #format values to a sanitized (major, minor) MIME type tuple.
 
         This can also be used for easier user input, so a user can type
         "wiki" instead of "text/x.moin.wiki".
@@ -147,8 +177,9 @@ class MimeType:
                 mimetype = "text", f"x-{format}"
         return mimetype
 
-    def sanitize(self):
-        """Convert to a sensible representation.
+    def sanitize(self) -> None:
+        """
+        Convert to a sensible representation.
 
         This is not necessarily conformant to /etc/mime.types or the IANA listing,
         but if something is readable text, we return a ``text/*`` MIME type, not
@@ -157,16 +188,21 @@ class MimeType:
         """
         self.major, self.minor = MIMETYPES_sanitize_mapping.get((self.major, self.minor), (self.major, self.minor))
 
-    def spoil(self):
-        """Return a string conformant to /etc/mime.types or IANA.
+    def spoil(self) -> str:
+        """
+        Return a string conformant to /etc/mime.types or IANA.
 
         This is the inverse operation of sanitize(), but it does not modify self.
         """
         major, minor = MIMETYPES_spoil_mapping.get((self.major, self.minor), (self.major, self.minor))
         return self.content_type(major, minor)
 
-    def content_type(self, major=None, minor=None, charset=None, params=None):
-        """Return a string suitable for a Content-Type header."""
+    def content_type(
+        self, major: str | None = None, minor: str | None = None, charset=None, params: dict[str, str] | None = None
+    ) -> str:
+        """
+        Return a string suitable for a Content-Type header.
+        """
         major = major or self.major
         minor = minor or self.minor
         params = params or self.params or {}
@@ -179,33 +215,15 @@ class MimeType:
         params.insert(0, mimestr)
         return ";".join(params)
 
-    def mime_type(self):
-        """Return a string containing only major/minor, no parameters."""
+    def mime_type(self) -> str:
+        """
+        Return a string containing only major/minor, no parameters.
+        """
         return f"{self.major}/{self.minor}"
 
-    def as_attachment(self, cfg):
+    def as_attachment(self, cfg: WikiConfigProtocol):
         # For dangerous files (like .html) where cross-site-scripting attacks are a risk,
         # we let the user store them to disk (as an 'attachment').
         # For safe files, we display them inline (this also works better for IE).
         mime_type = self.mime_type()
         return mime_type in cfg.mimetypes_xss_protect
-
-    def module_name(self):
-        """Convert this MIME type to strings usable as Python module names.
-
-        We yield the most specific module name first and then proceed to shorter
-        names (useful for falling back if a more specific module is not found),
-        e.g., first "text_python", then "text". Finally, we yield
-        "application_octet_stream" as the most general MIME type.
-
-        Hint: the fallback handler module for text/* should be implemented
-        in module "text" (not "text_plain").
-        """
-        mimetype = self.mime_type()
-        modname = mimetype.replace("/", "_").replace("-", "_").replace(".", "_")
-        fragments = modname.split("_")
-        for length in range(len(fragments), 1, -1):
-            yield "_".join(fragments[:length])
-        yield self.raw_mimestr
-        yield fragments[0]
-        yield "application_octet_stream"

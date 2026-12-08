@@ -1,5 +1,5 @@
 {% extends theme("layout.html") %}
-{% import "forms.html" as forms %}
+{% import "forms.html" as forms with context %}
 
 {% block content %}
     <div class="moin-form">
@@ -14,6 +14,9 @@
                     {% endif %}
                     {% if 'password' in login_inputs %}
                         {{ forms.render(form['password']) }}
+                    {% endif %}
+                    {% if 'persistent' in login_inputs %}
+                        {{ forms.render(form['persistent']) }}
                     {% endif %}
                 </dl>
                 {{ forms.render(form['nexturl']) }}

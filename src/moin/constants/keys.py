@@ -1,4 +1,5 @@
 # Copyright: 2011 MoinMoin:ThomasWaldmann
+# Copyright: 2025 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -109,11 +110,13 @@ SESSION_KEY = "session_key"
 SESSION_TOKEN = "session_token"
 RECOVERPASS_KEY = "recoverpass_key"  # TODO: this is used for email confirmation as well; maybe it needs a better name
 EDIT_ON_DOUBLECLICK = "edit_on_doubleclick"
+USE_HTML_EDITOR = "use_html_editor"
+USE_MARKDOWN_EDITOR = "use_markdown_editor"
 SCROLL_PAGE_AFTER_EDIT = "scroll_page_after_edit"
 SHOW_COMMENTS = "show_comments"
 ISO_8601 = "iso_8601"
 MAILTO_AUTHOR = "mailto_author"
-CSS_URL = "css_url"
+CSS_FILE = "css_file"
 EDIT_ROWS = "edit_rows"
 RESULTS_PER_PAGE = "results_per_page"
 WANT_TRIVIAL = "want_trivial"
@@ -146,7 +149,9 @@ USEROBJ_ATTRS = [
     TIMEZONE,
     SUBSCRIPTIONS,
     QUICKLINKS,
-    CSS_URL,
+    CSS_FILE,
+    USE_HTML_EDITOR,
+    USE_MARKDOWN_EDITOR,
 ]
 
 # keys for blog homepages
@@ -154,18 +159,6 @@ LOGO = "logo"
 SUPERTAGS = "supertags"
 # keys for blog entries
 PTIME = "ptime"
-
-# keys for tickets
-EFFORT = "effort"
-DIFFICULTY = "difficulty"
-SEVERITY = "severity"
-PRIORITY = "priority"
-ASSIGNED_TO = "assigned_to"
-SUPERSEDED_BY = "superseded_by"
-DEPENDS_ON = "depends_on"
-CLOSED = "closed"
-ELEMENT = "element"
-REPLY_TO = "reply_to"
 
 # Index names
 LATEST_REVS = "latest_revs"

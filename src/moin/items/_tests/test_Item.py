@@ -9,8 +9,8 @@ MoinMoin - Tests for moin.items
 import pytest
 
 from moin._tests import become_trusted, update_item
-from moin.items import Item, NonExistent, IndexEntry, MixedIndexEntry
-from moin.utils.interwiki import CompositeName
+from moin.items import Item, NonExistent, IndexEntry, MixedIndexEntry, _build_contenttype_query, wiki_matches
+from moin.utils.names import CompositeName
 from moin.constants.keys import (
     ITEMTYPE,
     CONTENTTYPE,
@@ -30,7 +30,7 @@ from moin.constants.keys import (
 )
 from moin.constants.namespaces import NAMESPACE_DEFAULT
 from moin.constants.contenttypes import CONTENTTYPE_NONEXISTENT
-from moin.constants.itemtypes import ITEMTYPE_NONEXISTENT
+from moin.constants.itemtypes import ITEMTYPE_NONEXISTENT, ITEMTYPE_DEFAULT
 
 
 def build_dirs_index(basename, relnames):
@@ -123,6 +123,7 @@ def fix_meta(files, builds):
     return fix_files, fix_builds
 
 
+@pytest.mark.usefixtures("_req_ctx")
 class TestItem:
 
     def testNonExistent(self):
@@ -141,7 +142,7 @@ class TestItem:
         name = "NewItem"
         contenttype = "text/plain;charset=utf-8"
         data = b"foobar"
-        meta = {"foo": "bar", CONTENTTYPE: contenttype}
+        meta = {"foo": "bar", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         become_trusted()
         item = Item.create(name)
@@ -214,6 +215,15 @@ class TestItem:
         fix_files, fix_builds = fix_meta(files, builds)
         assert fix_files == fix_builds
 
+    def testIndexMissingItemid(self):
+        # an index rooted at an itemid that matches nothing has no names,
+        # so there are no subitem prefixes; it must yield an empty index
+        # rather than crash on subitem_prefixes[0]
+        item = Item.create("@itemid/" + "0" * 32)
+        assert isinstance(item, NonExistent)
+        assert item.names == []
+        assert item.get_index() == ([], [])
+
     def test_meta_filter(self):
         name = "Test_item"
         contenttype = "text/plain;charset=utf-8"
@@ -264,7 +274,7 @@ class TestItem:
         name = "Test_Item"
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {"test_key": "test_value", CONTENTTYPE: contenttype}
+        meta = {"test_key": "test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         item = Item.create(name)
         item._save(meta, data, comment=comment)
@@ -389,7 +399,7 @@ class TestItem:
         name = "Test_Item2"
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {"test_key": "test_value", CONTENTTYPE: contenttype}
+        meta = {"test_key": "test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         item = Item.create(name)
         item._save(meta, data, comment=comment)
@@ -410,7 +420,7 @@ class TestItem:
         """
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {"test_key": "test_value", CONTENTTYPE: contenttype}
+        meta = {"test_key": "test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         item = Item.create("aaa")
         item._save(meta, data, comment=comment)
@@ -456,7 +466,7 @@ class TestItem:
         name = "Test_Item"
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {"test_key": "test_value", CONTENTTYPE: contenttype}
+        meta = {"test_key": "test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         item = Item.create(name)
         item._save(meta, data, comment=comment)
@@ -469,7 +479,7 @@ class TestItem:
         name = "Test_Item"
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {"test_key": "test_value", CONTENTTYPE: contenttype}
+        meta = {"test_key": "test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         comment = "saved it"
         item = Item.create(name)
         item._save(meta, data, comment=comment)
@@ -478,7 +488,7 @@ class TestItem:
         assert item.meta["test_key"] == "test_value"
         # modify
         another_data = "another_test_data"
-        another_meta = {"another_test_key": "another_test_value", CONTENTTYPE: contenttype}
+        another_meta = {"another_test_key": "another_test_value", CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         item.modify(another_meta, another_data)
         item = Item.create(name)
         assert item.name == "Test_Item"
@@ -487,7 +497,12 @@ class TestItem:
         assert item.meta["another_test_key"] == another_meta["another_test_key"]
         assert item.content.data == another_data.encode()
         # add/update meta
-        another_meta = {"test_key": "test_value", "another_test_key": "another_test_value", CONTENTTYPE: contenttype}
+        another_meta = {
+            "test_key": "test_value",
+            "another_test_key": "another_test_value",
+            CONTENTTYPE: contenttype,
+            ITEMTYPE: ITEMTYPE_DEFAULT,
+        }
         item.modify(another_meta, another_data)
         item = Item.create(name)
         update_meta = {
@@ -495,6 +510,7 @@ class TestItem:
             "new_test_key": "new_test_value",
             "none_test_key": None,
             CONTENTTYPE: contenttype,
+            ITEMTYPE: ITEMTYPE_DEFAULT,
         }
         item.modify(another_meta, another_data, **update_meta)
         item = Item.create(name)
@@ -508,7 +524,7 @@ class TestItem:
         name = "trash_item_test"
         contenttype = "text/plain;charset=utf-8"
         data = "test_data"
-        meta = {CONTENTTYPE: contenttype}
+        meta = {CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         item = Item.create(name)
         # save rev 0
         item._save(meta, data)
@@ -523,7 +539,7 @@ class TestItem:
         item = Item.create(new_name)
         assert item.meta[TRASH]
 
-        new_meta = {NAME: ["foobar", "buz"], CONTENTTYPE: contenttype}
+        new_meta = {NAME: ["foobar", "buz"], CONTENTTYPE: contenttype, ITEMTYPE: ITEMTYPE_DEFAULT}
         item._save(new_meta, data)
         item = Item.create("foobar")
 
@@ -535,6 +551,33 @@ class TestItem:
         item.delete("Moving item to trash.")
         item = Item.create(new_name)
         assert item.meta[TRASH]
+
+
+def test_build_contenttype_query_skips_unknown_group():
+    """
+    A selected_groups value that isn't a real content_registry key (e.g. None,
+    from a form submission with no contenttype selected) must be skipped
+    rather than raising a KeyError. Regression test for a crash reachable via
+    a plain POST to /+index/<item>/ with a blank/invalid contenttype field.
+    """
+    # should not raise, even though None and an unknown name are not real groups
+    query = _build_contenttype_query([None, "not-a-real-group"])
+    assert query is not None
+
+
+def test_wiki_matches_empty_item_name():
+    """
+    An empty item_name (e.g. a namespace root with no item name of its
+    own, such as /+similar_names/help-common) used to crash with
+    IndexError: list index out of range -- wiki_matches() fell back to
+    words[0]/words[-1] without checking the word list from splitting the
+    (empty) item name was actually non-empty.
+    """
+    fq_name = CompositeName("", NAME_EXACT, "")
+    start, end, matches = wiki_matches(fq_name, set())
+    assert start == ""
+    assert end == ""
+    assert matches == {}
 
 
 coverage_modules = ["moin.items"]

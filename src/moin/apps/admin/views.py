@@ -12,23 +12,21 @@ MoinMoin - Admin views
 
 This module provides the user interface for wiki administrators.
 """
+
 from collections import namedtuple
 
+from flask import Blueprint, Response
 from flask import request, url_for, flash, redirect
-from flask import Response
-from flask import current_app as app
-from flask import g as flaskg
 
 from flatland.validation import Validator
 from flatland import Form
 
 from whoosh.query import Term, And, Not
 
+from moin import current_app, flaskg, user
 from moin.i18n import _, L_
 from moin.themes import render_template, get_editor_info
-from moin.apps.admin import admin
 from moin.apps.frontend.views import _using_moin_auth, add_csp_headers
-from moin import user
 from moin.constants.keys import (
     NAME,
     DISPLAY_NAME,
@@ -55,16 +53,16 @@ from moin.constants.keys import (
 from moin.constants.namespaces import NAMESPACE_USERPROFILES, NAMESPACE_USERS, NAMESPACE_DEFAULT, NAMESPACE_ALL
 from moin.constants.rights import SUPERUSER, ACL_RIGHTS_CONTENTS, READ, WRITE, CREATE, ADMIN, DESTROY
 from moin.security import require_permission, ACLStringIterator
-from moin.storage.middleware.protecting import AccessDenied, gen_fqnames
-from moin.storage.middleware.indexing import parent_names
-from moin.utils.interwiki import CompositeName
 from moin.utils.crypto import make_uuid
 from moin.datastructures.backends.wiki_groups import WikiGroup
 from moin.datastructures.backends import GroupDoesNotExistError
 from moin.items import Item, acl_validate
-from moin.utils.interwiki import split_fqname
+from moin.storage.middleware.exceptions import AccessDenied
+from moin.utils.names import CompositeName, gen_fqnames, parent_names, split_fqname
 from moin.config import default as defaultconfig
 from moin.forms import RequiredText, YourEmail
+
+admin = Blueprint("admin", __name__, template_folder="templates")
 
 
 @admin.route("/superuser")
@@ -82,7 +80,7 @@ def index_user():
         title_name=_("User"),
         flaskg=flaskg,
         NAMESPACE_USERPROFILES=NAMESPACE_USERPROFILES,
-        app=app,
+        app=current_app,
     )
 
 
@@ -139,7 +137,7 @@ def register_new_user():
             if users:
                 flash(_("User already exists"), "error")
             emails = None
-            if app.cfg.user_email_unique:
+            if current_app.cfg.user_email_unique:
                 emails = user.search_users(email=email)
                 if emails:
                     flash(_("This email already belongs to somebody else."), "error")
@@ -293,7 +291,7 @@ def wikiconfig():
 
     found = []
     found_default = []
-    for vname, value in iter_vnames(app.cfg):
+    for vname, value in iter_vnames(current_app.cfg):
         if hasattr(defaultconfig.ConfigFunctionality, vname):
             continue
         if vname in settings and settings[vname] == value:
@@ -381,7 +379,7 @@ def highlighterhelp():
 def interwikihelp():
     """Display a table listing the known InterWiki names and URLs."""
     headings = [_("InterWiki name"), _("URL")]
-    rows = sorted(app.cfg.interwiki_map.items())
+    rows = sorted(current_app.cfg.interwiki_map.items())
     return render_template("user/interwikihelp.html", title_name=_("Interwiki Names"), headings=headings, rows=rows)
 
 
@@ -515,7 +513,7 @@ def item_acl_report():
         item_acl = meta.get(ACL)
         acl_default = item_acl is None
         if acl_default:
-            for namespace, acl_config in app.cfg.acl_mapping:
+            for namespace, acl_config in current_app.cfg.acl_mapping:
                 if item_namespace == namespace:
                     item_acl = acl_config["default"]
                     break

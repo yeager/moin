@@ -11,11 +11,12 @@ special wiki links.
 
 from __future__ import annotations
 
-from flask import current_app as app
-from flask import g as flaskg
+from typing import Any, TYPE_CHECKING
 
 from emeraldtree.ElementTree import Element
 
+from moin import current_app, flaskg
+from moin.converters.base import ConverterBase
 from moin.utils.interwiki import is_known_wiki, url_for_item
 from moin.utils.iri import Iri, IriPath
 from moin.utils.mime import type_moin_document
@@ -24,8 +25,13 @@ from moin.wikiutil import AbsItemName
 
 from . import default_registry
 
+if TYPE_CHECKING:
+    from moin.utils.mime import Type
+    from typing_extensions import Self
 
-class ConverterBase:
+
+class LinkConverterBase(ConverterBase):
+
     _tag_xlink_href = xlink.href
     _tag_xinclude_href = xinclude.href
     _tag_html_data_href = html.data_href
@@ -45,13 +51,13 @@ class ConverterBase:
     def handle_external_links(self, elem: Element, link: Iri, to_tag=_tag_xlink_href):
         pass
 
-    def __call__(self, *args, **kw):
+    def __call__(self, *args: Any, **kwargs) -> Any:
         """
         Call the self.traverse_tree method.
         """
         # avoids recursion for this method
         # because it is also called in subclasses
-        return self.traverse_tree(*args, **kw)
+        return self.traverse_tree(*args, **kwargs)
 
     def traverse_tree(
         self,
@@ -120,11 +126,28 @@ class ConverterBase:
         return abs_path
 
 
-class ConverterExternOutput(ConverterBase):
+class ConverterExternOutput(LinkConverterBase):
+
     @classmethod
-    def _factory(cls, input, output, links=None, **kw):
-        if links == "extern":
-            return cls()
+    def _factory(cls, input: Type, output: Type, links: str | None = None, **kwargs) -> Self | None:
+        return cls(**kwargs) if links == "extern" else None
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """
+        Traverse the tree once, collecting wikilink existence checks, then
+        resolve them all with a single batched index query.
+
+        This avoids one index lookup per wikilink (which dominated render time
+        for link-heavy pages); see handle_wikilocal_links().
+        """
+        self._wikilocal_checks: list[tuple[Element, str]] = []
+        result = self.traverse_tree(*args, **kwargs)
+        if self._wikilocal_checks:
+            existing = flaskg.storage.existing_items([name for _, name in self._wikilocal_checks])
+            for elem, name in self._wikilocal_checks:
+                if name not in existing:
+                    elem.set(moin_page.class_, "moin-nonexistent")
+        return result
 
     def _get_do_rev(self, query):
         """
@@ -169,7 +192,7 @@ class ConverterExternOutput(ConverterBase):
         endpoint = do_to_endpoint[do or "show"]
         return endpoint, rev, query
 
-    def handle_wiki_links(self, elem: Element, input: Iri, to_tag=ConverterBase._tag_xlink_href):
+    def handle_wiki_links(self, elem: Element, input: Iri, to_tag=LinkConverterBase._tag_xlink_href):
         wiki_name = "Self"
         if input.authority and input.authority.host:
             wn = str(input.authority.host)
@@ -187,11 +210,13 @@ class ConverterExternOutput(ConverterBase):
         link = Iri(url, query=query, fragment=input.fragment)
         elem.set(to_tag, link)
 
-    def handle_wikilocal_links(self, elem: Element, input: Iri, page: Iri | None, to_tag=ConverterBase._tag_xlink_href):
+    def handle_wikilocal_links(
+        self, elem: Element, input: Iri, page: Iri | None, to_tag=LinkConverterBase._tag_xlink_href
+    ):
         endpoint = "frontend.show_item"
         if input.path:
             item_name = str(input.path)
-            info = app.link_analyzer(item_name)
+            info = current_app.link_analyzer(item_name)
             if not info.is_valid:
                 elem.set(moin_page.class_, "moin-nonexistent")
             elif not info.is_global and info.item_name:
@@ -202,9 +227,15 @@ class ConverterExternOutput(ConverterBase):
                         item_name = str(self.absolute_path(IriPath(item_name), page.path))
                 else:
                     item_name = info.item_name
-                if not flaskg.storage.has_item(item_name):
-                    # XXX these index accesses slow down the link converter quite a bit
-                    elem.set(moin_page.class_, "moin-nonexistent")
+                checks = getattr(self, "_wikilocal_checks", None)
+                if checks is None:
+                    # called outside __call__ (e.g. a unit test): check at once
+                    if not flaskg.storage.has_item(item_name):
+                        elem.set(moin_page.class_, "moin-nonexistent")
+                else:
+                    # defer: resolved together with all other wikilinks in one
+                    # batched query, see __call__()
+                    checks.append((elem, item_name))
         else:
             # link to current item
             item_name = str(page.path[1:]) if page else ""
@@ -217,7 +248,7 @@ class ConverterExternOutput(ConverterBase):
         link = Iri(url, query=query, fragment=input.fragment)
         elem.set(to_tag, link)
 
-    def handle_external_links(self, elem: Element, input: Iri, to_tag=ConverterBase._tag_xlink_href):
+    def handle_external_links(self, elem: Element, input: Iri, to_tag=LinkConverterBase._tag_xlink_href):
         elem.set(to_tag, input)
         # rst_in.py may create a link similar to "http:Home", we check input.authority to verify link is external
         if elem.tag == moin_page.a and input.authority:
@@ -225,23 +256,22 @@ class ConverterExternOutput(ConverterBase):
             elem.set(html.class_, elem.attrib.get(html.class_, "") + " moin-" + input.scheme)
 
 
-class ConverterItemRefs(ConverterBase):
+class ConverterItemRefs(LinkConverterBase):
     """
     determine all links and transclusions to other wiki items in this document
     """
 
     @classmethod
-    def _factory(cls, input, output, items=None, **kw):
-        if items == "refs":
-            return cls()
+    def _factory(cls, input: Type, output: Type, items: str | None = None, **kwargs: Any) -> Self | None:
+        return cls(**kwargs) if items == "refs" else None
 
-    def __init__(self, **kw):
-        super().__init__(**kw)
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.links: set[str] = set()
         self.transclusions: set[str] = set()
         self.external_links: set[str] = set()
 
-    def __call__(self, *args, **kw):
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """
         Refreshes the sets for links and transclusions and proxies to ConverterBase.__call__
         """
@@ -251,9 +281,9 @@ class ConverterItemRefs(ConverterBase):
         self.transclusions = set()
         self.external_links = set()
 
-        super().__call__(*args, **kw)
+        super().__call__(*args, **kwargs)
 
-    def handle_wikilocal_links(self, elem: Element, input: Iri, page: Iri, to_tag=ConverterBase._tag_xlink_href):
+    def handle_wikilocal_links(self, elem: Element, input: Iri, page: Iri, to_tag=LinkConverterBase._tag_xlink_href):
         """
         Adds the link item from the input param to self.links
         :param elem: the element of the link
@@ -263,7 +293,7 @@ class ConverterItemRefs(ConverterBase):
         path = input.path
         if not path:
             return
-        info = app.link_analyzer(str(path))
+        info = current_app.link_analyzer(str(path))
         if not info.is_valid or info.is_global or not info.item_name:
             return
         if info.endpoint == "frontend.show_item":
@@ -286,7 +316,7 @@ class ConverterItemRefs(ConverterBase):
         path = self.absolute_path(path, page.path)
         self.transclusions.add(str(path))
 
-    def handle_external_links(self, elem, input: Iri, to_tag=ConverterBase._tag_xlink_href):
+    def handle_external_links(self, elem, input: Iri, to_tag=LinkConverterBase._tag_xlink_href):
         """
         Adds the link item from the input param to self.external_links
         :param elem: the element of the link

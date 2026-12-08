@@ -154,7 +154,7 @@ Mediawiki has markup for ordered lists and unordered lists.  Ordered lists use o
 
 <pre>Internal links are created by enclosing the name in double square bracket characters: [[Home]] or [[Home#Test Comment]].</pre>
 <pre>To create an internal link with alternate text, use the vertical bar character as a separator: [[Home | go home]].</pre>
-<pre>For external links, use a bare link like http://moinmo.in or wrap the link in single [] characters to show alternate text as the link: [http://moinmo.in Python Wiki].</pre>
+<pre>For external links, use a bare link like https://moinmo.in or wrap the link in single [] characters to show alternate text as the link: [https://moinmo.in Python Wiki].</pre>
 
 '''Result:'''
 
@@ -162,7 +162,7 @@ Internal links are created by enclosing the name in double square bracket charac
 
 To create an internal link with alternate text, use the vertical bar character as a separator: [[Home | go home]].
 
-For external links, use a bare link like http://moinmo.in or wrap the link in single [] characters to show alternate text as the link: [http://moinmo.in Python Wiki].
+For external links, use a bare link like https://moinmo.in or wrap the link in single [] characters to show alternate text as the link: [https://moinmo.in Python Wiki].
 
 '''MWTODO:''' Links to internal page anchors do not work if there is an embedded space character. The bare link version of external links do not work. Wrapping an external link in single [] characters without alternate text uses the text following the ending ] as the alternate text.
 
@@ -172,7 +172,7 @@ The MediaWiki syntax for tables currently offers no support for specifying commo
 
 Note that given the absence of a specified tbody within a table, some browsers will automatically generate a tbody enclosing all rows.
 
-Without a way to show a large block of preformatted text, and many parts of tables broken as well, it is difficult to show table markup.  The following examples are largely copied from [http://www.mediawiki.org/wiki/Help:Tables http://www.mediawiki.org/wiki/Help:Tables].
+Without a way to show a large block of preformatted text, and many parts of tables broken as well, it is difficult to show table markup.  The following examples are largely copied from [https://www.mediawiki.org/wiki/Help:Tables https://www.mediawiki.org/wiki/Help:Tables].
 
 === Table Examples ===
 
@@ -401,14 +401,14 @@ Bread
 Pie
 |}
 
-'''MWTODO:''' An attempt to create a one cell table with a border 20 pixels wide. This fails, the contents of the table cell precede the table and the table is empty causing HTML validation errors.
+A one cell table with a border 20 pixels wide.
 
 {|style="border-style: solid; border-width: 20px"
 |
 Hello
 |}
 
-'''MWTODO:''' Same as above, but with different widths for each border.
+Same as above, but with different widths for each border.
 
 {|style="border-style: solid; border-width: 10px 20px 100px 0"
 |
@@ -566,7 +566,7 @@ Text after
 
 == Symbols ==
 
-Mediawiki supports all the symbols defined in [http://en.wikipedia.org/wiki/List_of_HTML_entities http://en.wikipedia.org/wiki/List_of_HTML_entities].
+Mediawiki supports all the symbols defined in [https://en.wikipedia.org/wiki/List_of_HTML_entities https://en.wikipedia.org/wiki/List_of_HTML_entities].
 
 '''Markup:'''
 
@@ -578,7 +578,7 @@ Mediawiki supports all the symbols defined in [http://en.wikipedia.org/wiki/List
 
 == Media ==
 
-'''MWTODO:''' While media is displayed, all types are displayed with object tags that generate HTML validation errors due to namespace issues. A second issue is that the options for captions, sizing and positioning is not supported.  See [http://www.mediawiki.org/wiki/Help:Images http://www.mediawiki.org/wiki/Help:Images].
+'''MWTODO:''' While media is displayed, all types are displayed with object tags that generate HTML validation errors due to namespace issues. A second issue is that the options for captions, sizing and positioning is not supported.  See [https://www.mediawiki.org/wiki/Help:Images https://www.mediawiki.org/wiki/Help:Images].
 
 === Images ===
 
@@ -612,15 +612,13 @@ text [[File:help-common/cat.jpg|50px]] text [[File:help-common/logo.png|center]]
 
 == HTML Validation ==
 
-'''MWTODO:''' This page generated numerous HTML validation errors. The detail below has lost line formatting because of other bugs.
+'''MWTODO:''' This page generated numerous HTML validation errors, see example:
 
-<pre><code>
+<pre>
 Result: 17 errors / 14 warnings
 
 Info: W3c Online Validation
 
-line 509 column 103 - Error: Attribute xmlns:ns1 not allowed here.
-line 509 column 103 - Warning: Attribute with the local name xmlns:ns1 is not serializable as XML 1.0.
 line 509 column 1354 - Error: No p element in scope but a p end tag seen.
 line 509 column 2406 - Error: No p element in scope but a p end tag seen.
 line 509 column 3133 - Error: No p element in scope but a p end tag seen.
@@ -636,17 +634,6 @@ line 525 column 1058 - Error: Row 1 of a row group established by a tbody elemen
 line 525 column 1150 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
 line 525 column 1239 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
 line 525 column 1336 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 525 column 1551 - Error: Row 1 of a row group established by a tbody element has no cells beginning on it.
-line 525 column 1643 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 525 column 1732 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 525 column 1829 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 525 column 4968 - Error: Row 1 of a row group established by a tbody element has no cells beginning on it.
-line 527 column 15 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 529 column 13 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 529 column 196 - Error: Row 1 of a row group established by a tbody element has no cells beginning on it.
-line 531 column 15 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 533 column 13 - Warning: A table row was 2 columns wide and exceeded the column count established by the first row (0).
-line 534 column 10 - Error: Misplaced non-space characters insided a table.
-line 534 column 10 - Error: Cannot recover after last error. Any further errors will be ignored.
+[...]
 
-</code></pre>
+</pre>

@@ -38,20 +38,6 @@ Stopping the built-in server
 ----------------------------
 To stop the wiki server, either press Ctrl+C or close the window.
 
-Debugging with the built-in server
-----------------------------------
-Werkzeug has a debugger that may be used to analyze tracebacks. As of version 0.11.0,
-a pin number is written to the log when the server is started::
-
-  INFO werkzeug:87  * Debugger pin code: 123-456-789
-
-The pin code must be entered once per debugging session. If you will never use the
-built-in server for public access, you may disable the pin check by adding::
-
- WERKZEUG_DEBUG_PIN=off
-
-to your OS's environment variables. See Werkzeug docs for more information.
-
 Using the built-in server for production
 ----------------------------------------
 
@@ -129,9 +115,14 @@ The --query option may be a single page name or a regular expression selecting t
 to be included in the dump. The default of ".*" selects all items.
 
 Once created, the HTML directory may be moved anywhere as all the internal links are
-relative. The pages may be served using your favorite web server or directly from
-the file system.
+relative. The pages may be served using your favorite web server. If you want to
+load pages directly from your local file system, then be warned:
+All modern browsers (Chrome, Edge, Firefox, Opera) serve files loaded from the OS
+file system as plain text.
 
-.. warning::
- Some browsers (Chrome, IE11, Opera) serve files loaded from the OS
- file system as plain text. See https://github.com/moinwiki/moin/issues/641
+There is an easy workaround, just start a Python server in a termminal window::
+
+    cd path/to/dump/html/directory
+    <python> -m http.server 5000
+
+and point your browser to http://127.0.0.1:5000/

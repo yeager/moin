@@ -9,7 +9,6 @@ MoinMoin - Content type–related constants.
 from collections import defaultdict
 from moin.i18n import _
 
-
 # Charset - we support only 'utf-8'. While older encodings might work,
 # we don't have the resources to test them, and there is no real
 # benefit for the user. IMPORTANT: use only lowercase 'utf-8'!
@@ -87,7 +86,7 @@ CONTENTTYPE_TEXT = [
     "text/x-irclog;charset=utf-8",
 ]
 
-CONTENTTYPE_IMAGE = ["image/svg+xml", "image/png", "image/jpeg", "image/gif"]
+CONTENTTYPE_IMAGE = ["image/svg+xml", "image/png", "image/jpeg", "image/gif", "image/webp"]
 
 CONTENTTYPE_AUDIO = ["audio/wave", "audio/ogg", "audio/mpeg", "audio/webm"]
 
@@ -129,6 +128,7 @@ CONTENTTYPES_MAP = {
     "image/png": "PNG Image",
     "image/jpeg": "JPEG Image",
     "image/gif": "GIF Image",
+    "image/webp": "WebP Image",
     "audio/wave": "WAV Audio",
     "audio/ogg": "OGG Audio",
     "audio/mpeg": "MP3 Audio",
@@ -151,8 +151,6 @@ GROUP_AUDIO = "Audio Items"
 GROUP_VIDEO = "Video Items"
 GROUP_DRAWING = "Drawing Items"
 GROUP_OTHER = "Other Items"
-
-DRAWING_EXTENSIONS = [".svg", ".png", ".jpg", ".jpeg", ".gif"]
 
 
 # help for wiki editors based on content type
@@ -181,7 +179,7 @@ CONTENTTYPES_HELP_DOCS = {
     "text/x-rst;charset=utf-8": (("rst", _("Click for help on reST Wiki markup."))),
     "application/docbook+xml;charset=utf-8": (("docbook", _("Click for help on Docbook Wiki markup."))),
     # content type: help string
-    "text/html;charset=utf-8": ext_link("http://ckeditor.com/"),
+    "text/html;charset=utf-8": ext_link("https://ckeditor.com"),
     "text/plain;charset=utf-8": help_on_plain_text,
     "text/x-diff;charset=utf-8": help_on_plain_text,
     "text/x-python;charset=utf-8": help_on_plain_text,
@@ -198,7 +196,7 @@ CONTENTTYPES_HELP_DOCS = {
     "video/ogg": help_on_binary,
     "video/webm": help_on_binary,
     "video/mp4": help_on_binary,
-    "application/x-svgdraw": ext_link("http://code.google.com/p/svg-edit/"),
+    "application/x-svgdraw": ext_link("https://github.com/SVG-Edit/svgedit"),
     "application/octet-stream": help_on_binary,
     "application/x-tar": help_on_binary,
     "application/x-gtar": help_on_binary,

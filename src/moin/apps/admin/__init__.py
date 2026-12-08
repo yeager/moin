@@ -7,8 +7,6 @@ MoinMoin - Admin views package
 This package contains the views, templates, and static files for wiki administration.
 """
 
+from .views import admin
 
-from flask import Blueprint
-
-admin = Blueprint("admin", __name__, template_folder="templates")
-import moin.apps.admin.views  # noqa
+__all__ = ["admin"]

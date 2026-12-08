@@ -4,8 +4,10 @@
 """
 MoinMoin - tests for moin.utils.show_time.
 """
-from flask import g as flaskg
 
+import pytest
+
+from moin import flaskg
 from moin.utils import show_time
 
 
@@ -31,6 +33,7 @@ class TestShowTime:
             result = show_time.duration(seconds)
             assert result == expected
 
+    @pytest.mark.usefixtures("_req_ctx")
     def test_show_time_datetime(self):
         """Users who are not logged in get ISO 8601 Zulu dates."""
         formatted_date = show_time.format_date(utc_dt=0)
@@ -40,6 +43,7 @@ class TestShowTime:
         formatted_date_time = show_time.format_date_time(utc_dt=0)
         assert formatted_date_time == "1970-01-01 00:00:00z"
 
+    @pytest.mark.usefixtures("_req_ctx")
     def test_show_time_datetime_logged_in_utc(self):
         """Users who are logged in, selected the UTC time zone, and enabled ISO 8601 get ISO 8601 Zulu dates."""
         flaskg.user.valid = True
@@ -53,6 +57,7 @@ class TestShowTime:
         formatted_date_time = show_time.format_date_time(utc_dt=0)
         assert formatted_date_time == "1970-01-01 00:00:00z"
 
+    @pytest.mark.usefixtures("_req_ctx")
     def test_show_time_datetime_logged_in_local(self):
         """Users who are logged in with ISO 8601 disabled get dates based on locale and time zone."""
         flaskg.user.valid = True
@@ -62,15 +67,9 @@ class TestShowTime:
         formatted_date = show_time.format_date(utc_dt=0)
         assert formatted_date == "Dec 31, 1969"
         formatted_time = show_time.format_time(utc_dt=0)
-        assert formatted_time in [
-            "5:00:00\u202fPM",
-            "5:00:00 PM",
-        ]  # TODO: The second string can be removed in the future
+        assert formatted_time == "5:00:00\u202fPM"
         formatted_date_time = show_time.format_date_time(utc_dt=0)
-        assert formatted_date_time in [
-            "Dec 31, 1969, 5:00:00\u202fPM",
-            "Dec 31, 1969, 5:00:00 PM",
-        ]  # TODO: Same as above
+        assert formatted_date_time == "Dec 31, 1969, 5:00:00\u202fPM"
 
 
 coverage_modules = ["moin.utils.show_time"]

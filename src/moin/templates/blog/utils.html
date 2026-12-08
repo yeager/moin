@@ -1,5 +1,5 @@
-{% import "forms.html" as forms %}
-{% import "utils.html" as utils %}
+{% import "forms.html" as forms with context %}
+{% import "utils.html" as utils with context %}
 
 {% macro show_blog_entry(entry_item) %}
     {% set summary = entry_item.meta['summary'] %}
@@ -20,7 +20,7 @@
             {% endif %}
         </div>
         <div class="moin-blog-entry-content">
-            {{ entry_item.content._render_data()|safe }} {# rendered blog entry content #}
+            {{ entry_item.content.render_data()|safe }} {# rendered blog entry content #}
         </div>
         <div class="moin-blog-entry-bottominfo">
             {% set tags = entry_item.meta['tags']|sort %}
@@ -61,7 +61,8 @@
             {{ forms.render_errors(form) }}
             <br>
             <input type="checkbox" id="moin-blog-search-this"
-            onclick="$('#moin-searchform').attr('action', this.checked ? '{{ url_for('frontend.search', q='>'~blog_name) }}' : '{{ url_for('frontend.search') }}' );">
+                data-search-url="{{ url_for('frontend.search') }}"
+                data-blog-search-url="{{ url_for('frontend.search', q='>'~blog_name) }}">
             {{ _("only this blog") }}
     {{ gen.form.close() }}
 {% endmacro %}

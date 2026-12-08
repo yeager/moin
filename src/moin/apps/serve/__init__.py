@@ -9,8 +9,6 @@ We avoid bundling them; instead, we access them somewhere on the
 filesystem outside of Moin.
 """
 
+from .views import serve
 
-from flask import Blueprint
-
-serve = Blueprint("serve", __name__)
-import moin.apps.serve.views  # noqa
+__all__ = ["serve"]

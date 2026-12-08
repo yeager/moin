@@ -7,7 +7,6 @@ MoinMoin - Tests for moin.converters.html_in and moin.converters.html_out.
            It checks that round-trip conversion works correctly.
 """
 
-
 from io import StringIO
 
 import pytest
@@ -16,13 +15,15 @@ from . import serialize, XMLNS_RE3
 
 from moin.converters.html_in import Converter as HTML_IN
 from moin.converters.html_out import Converter as HTML_OUT
+from moin.log import getLogger
+from moin.utils.render import RenderContext
 from moin.utils.tree import html, moin_page, xlink
 
-from moin import log
-
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 etree = pytest.importorskip("lxml.etree")  # noqa
+
+render_context = RenderContext(allow_style_attributes=True, use_nonces=False, convert_inline_style=False)
 
 
 class Base:
@@ -34,14 +35,14 @@ class Base:
     def handle_input(self, input, args):
         out = self.conv_html_dom(input, **args)
         output = serialize(out, namespaces=self.namespaces)
-        logging.debug("After the HTML_IN conversion : {}".format(self.output_re.sub("", output)))
+        logger.debug("After the HTML_IN conversion : {}".format(self.output_re.sub("", output)))
         out = self.conv_dom_html(out, **args)
         output = serialize(out, namespaces=self.namespaces)
         return self.output_re.sub("", output)
 
     def do(self, input, path):
         string_to_parse = self.handle_input(input, args={})
-        logging.debug(f"After the roundtrip : {string_to_parse}")
+        logger.debug(f"After the roundtrip : {string_to_parse}")
         print("string_to_parse = %s" % string_to_parse)
         tree = etree.parse(StringIO(string_to_parse))
         assert tree.xpath(path)
@@ -50,7 +51,7 @@ class Base:
 class TestConverter(Base):
     def setup_class(self):
         self.conv_html_dom = HTML_IN()
-        self.conv_dom_html = HTML_OUT()
+        self.conv_dom_html = HTML_OUT(render_context)
 
     data = [
         ("<html><div><p>Test</p></div></html>", '/div/div[p="Test"]'),
@@ -78,7 +79,6 @@ class TestConverter(Base):
 
     data = [
         ("<html><p><em>Test</em></p></html>", '/div/p[em="Test"]'),
-        ("<html><p><i>Test</i></p></html>", '/div/p[em="Test"]'),
         ("<html><p><strong>Test</strong></p></html>", '/div/p[strong="Test"]'),
         ("<html><p><b>Test</b></p></html>", '/div/p[strong="Test"]'),
     ]
@@ -90,13 +90,17 @@ class TestConverter(Base):
     data = [
         ("<html><p><sub>sub</sub>script</p></html>", '/div/p[sub="sub"]'),
         ("<html><p><sup>super</sup>script</p></html>", '/div/p[sup="super"]'),
+        ("<html><p><q>cogito ergo sum</q></p></html>", '/div/p[q="cogito ergo sum"]'),
         (
             "<html><p><u>underline</u></p></html>",
             # <div><p><u>underline</u></p></div>
             '/div/p/u [text()="underline"]',
         ),
         ("<html><p><big>Test</big></p></html>", '/div/p/span[@class="moin-big"][text()="Test"]'),
-        ("<html><p><small>Test</small></p></html>", '/div/p/span[@class="moin-small"][text()="Test"]'),
+        (
+            '<html><p><span class="moin-small">smaller</span></p></html>',
+            '/div/p/span[@class="moin-small"][text()="smaller"]',
+        ),
         (
             "<html><p><ins>underline</ins></p></html>",
             # <div><p><ins>underline</ins></p></div>
@@ -120,15 +124,21 @@ class TestConverter(Base):
         self.do(input, xpath)
 
     data = [
-        ("<html><p><abbr>Text</abbr></p></html>", '/div/p/span[@class="html-abbr"][text()="Text"]'),
-        ("<html><p><acronym>Text</acronym></p></html>", '/div/p/span[@class="html-acronym"][text()="Text"]'),
-        ("<html><p><address>Text</address></p></html>", '/div/p/span[@class="html-address"][text()="Text"]'),
-        ("<html><p><dfn>Text</dfn></p></html>", '/div/p/span[@class="html-dfn"][text()="Text"]'),
-        ("<html><p><kbd>Text</kbd></p></html>", '/div/p/span[@class="html-kbd"][text()="Text"]'),
+        ("<html><p><abbr>etc.</abbr></p></html>", '/div/p[abbr="etc."]'),
+        ("<html><p><acronym>AC/DC</acronym></p></html>", '/div/p[abbr="AC/DC"]'),
+        ("<html><p><address>webmaster@example.org</address></p></html>", '/div/p[address="webmaster@example.org"]'),
+        ("<html><aside><p>tangentially related</p></aside></html>", '/div/aside[p="tangentially related"]'),
+        ("<html><p><cite>Moin wiki</cite></p></html>", '/div/p[cite="Moin wiki"]'),
+        ("<html><p><dfn>term</dfn></p></html>", '/div/p[dfn="term"]'),
+        ("<html><p><i>alternate voice</i></p></html>", '/div/p[i="alternate voice"]'),
+        ("<html><p><kbd>Ctrl-X</kbd></p></html>", '/div/p[kbd="Ctrl-X"]'),
+        ("<html><p>see <mark>here</mark></p></html>", '/div/p[text()="see "][mark="here"]'),
+        ("<html><p><small>side remark</small></p></html>", '/div/p[small="side remark"]'),
+        ("<html><p><var>n</var> elements</p></html>", '/div/p[var="n"][text()=" elements"]'),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
-    def test_span_html_element(self, input, xpath):
+    def test_indirect_tags(self, input, xpath):
         self.do(input, xpath)
 
     data = [('<html><p><a href="http:test">Test</a></p></html>', '/div/p/a[text()="Test"][@href="http:test"]')]
@@ -139,9 +149,10 @@ class TestConverter(Base):
 
     data = [
         ("<html><div><code>Code</code></div></html>", '/div/div[code="Code"]'),
-        ("<html><div><samp>Code</samp></div></html>", '/div/div[code="Code"]'),
-        ("<html><pre>Code</pre></html>", '/div[pre="Code"]'),
-        ("<html><p><tt>Code</tt></p></html>", '/div/p[code="Code"]'),
+        ("<html><div><kbd>Ctrl-X</kbd></div></html>", '/div/div[kbd="Ctrl-X"]'),
+        ("<html><div><samp>Error 303</samp></div></html>", '/div/div[samp="Error 303"]'),
+        ("<html><pre>Code\n  Block</pre></html>", '/div[pre="Code\n  Block"]'),
+        ("<html><p><tt>Monospace</tt></p></html>", '/div/p/span[@class="monospaced"][text()="Monospace"]'),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
@@ -189,9 +200,15 @@ class TestConverter(Base):
         self.do(input, xpath)
 
     data = [
-        # ('<html><div><img src="uri:test" /></div></html>',
-        #  '/page/body/div/object/@xlink:href="uri:test"'),
-        ('<html><div><object data="href"></object></div></html>', '/div/div/object[@data="href"]')
+        ('<html><div><object data="href"></object></div></html>', '/div/div/object[@data="href"]'),
+        (
+            '<html><figure><img src="uri:test" /><figcaption>Testbild</figcaption></figure></html>',
+            '/div/figure/figcaption/p/strong[text()="Testbild"]',
+        ),
+        (
+            '<html><figure><img src="uri:test" /><figcaption>Test image</figcaption><p>Legend text</p></figure></html>',
+            "/div/figure/figcaption/p[text()='Legend text']",
+        ),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)

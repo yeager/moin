@@ -5,28 +5,38 @@
 MoinMoin - CSV text data to DOM converter.
 """
 
+from __future__ import annotations
+
+from typing import Any, TYPE_CHECKING
+
 import csv
 
+from . import default_registry
 from ._table import TableMixin
 from ._util import decode_data, normalize_split_text
-from moin.utils.tree import moin_page
+
 from moin.i18n import _
-
-from . import default_registry
+from moin.converters.base import ConverterBase
 from moin.utils.mime import Type, type_moin_document
+from moin.utils.tree import moin_page
+
+if TYPE_CHECKING:
+    from moin.converters._args import Arguments
+    from moin.utils.mime import Type
+    from typing_extensions import Self
 
 
-class Converter(TableMixin):
+class Converter(ConverterBase, TableMixin):
     """
     Parse the raw text and create a document object
     that can be converted into output using Emitter.
     """
 
     @classmethod
-    def _factory(cls, type_input, type_output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, data, contenttype=None, arguments=None):
+    def __call__(self, data: Any, contenttype: str | None = None, arguments: Arguments | None = None) -> Any:
         text = decode_data(data, contenttype)
         # Prevent incorrect output when there are multiple trailing blank lines
         text = text.rstrip()

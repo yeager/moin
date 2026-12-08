@@ -8,20 +8,22 @@ MoinMoin - Macro and pseudo-macro handling
 Base class for wiki parser with macro support.
 """
 
+from __future__ import annotations
 
+from moin.converters.base import ConverterBase
+from moin.i18n import _
+from moin.log import getLogger
 from moin.utils import iri
 from moin.utils.mime import Type
 from moin.utils.tree import moin_page, xinclude
 from ._args_wiki import parse as parse_arguments
 from ._args_wiki import include_re
-from moin.i18n import _
 
-from moin import log
-
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
-class ConverterMacro:
+class ConverterMacro(ConverterBase):
+
     def _BR_repl(self, args, text, context_block):
         if context_block:
             return
@@ -35,7 +37,7 @@ class ConverterMacro:
 
         text = args
         text = self.macro_text(text)  # footnotes may have markup, macro_text is likely overridden
-        elem_body = moin_page.note_body(children=text)
+        elem_body = moin_page.p(children=text)
         attrib = {moin_page.note_class: "footnote"}
         elem = moin_page.note(attrib=attrib, children=[elem_body])
 
@@ -175,7 +177,7 @@ class ConverterMacro:
             type = Type(name)
         else:
             type = Type(type="x-moin", subtype="format", parameters={"name": name})
-        logging.debug("parser type: %r" % (type,))
+        logger.debug("parser type: %r" % (type,))
 
         elem = moin_page.part(attrib={moin_page.content_type: type})
 

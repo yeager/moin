@@ -16,7 +16,7 @@ from ..creole_in import Converter
 
 
 class TestConverter:
-    namespaces = {moin_page: "", xlink: "xlink", html: "xhtml", xinclude: "xinclude"}
+    namespaces = {moin_page: "", xlink: "xlink", html: "html", xinclude: "xinclude"}
 
     output_re = XMLNS_RE
 
@@ -69,12 +69,13 @@ class TestConverter:
         ),
         (
             "{{http://moinmo.in/|MoinMoin}}",
-            '<page><body><p><object xhtml:alt="MoinMoin" xlink:href="http://moinmo.in/">Your Browser does not support HTML5 audio/video element.</object></p></body></page>',
+            '<page><body><p><object html:alt="MoinMoin" xlink:href="http://moinmo.in/">Your Browser does not support HTML5 audio/video element.</object></p></body></page>',
         ),
         ("{{my.png}}", '<page><body><p><xinclude:include xinclude:href="wiki.local:my.png" /></p></body></page>'),
         ("----", '<page><body><separator class="moin-hr3" /></body></page>'),
     ]
 
+    @pytest.mark.usefixtures("_app_ctx")
     @pytest.mark.parametrize("input,output", data)
     def test_base(self, input, output):
         self.do(input, output)
@@ -269,12 +270,15 @@ class TestConverter:
         self.do(input, output)
 
     data = [
-        ("{{{nowiki}}}", "<page><body><p><code>nowiki</code></p></body></page>"),
-        ("{{{{nowiki}}}}", "<page><body><p><code>{nowiki}</code></p></body></page>"),
-        ("text: {{{nowiki}}}, text", "<page><body><p>text: <code>nowiki</code>, text</p></body></page>"),
+        ("{{{nowiki}}}", "<page><body><p><literal>nowiki</literal></p></body></page>"),
+        ("{{{{nowiki}}}}", "<page><body><p><literal>{nowiki}</literal></p></body></page>"),
+        ("text: {{{nowiki}}}, text", "<page><body><p>text: <literal>nowiki</literal>, text</p></body></page>"),
         ("{{{\nnowiki\n}}}", "<page><body><blockcode>nowiki</blockcode></body></page>"),
         ("{{{\nnowiki\nno\nwiki\n}}}", "<page><body><blockcode>nowiki\nno\nwiki</blockcode></body></page>"),
-        ("{{{nowiki}}} {{{nowiki}}}", "<page><body><p><code>nowiki</code> <code>nowiki</code></p></body></page>"),
+        (
+            "{{{nowiki}}} {{{nowiki}}}",
+            "<page><body><p><literal>nowiki</literal> <literal>nowiki</literal></p></body></page>",
+        ),
         # XXX: Is <page> correct?
         ("{{{\n#!\nwiki\n}}}", "<page><body><page><body><p>wiki</p></body></page></body></page>"),
         (

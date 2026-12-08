@@ -5,19 +5,17 @@
 MoinMoin - moin.converters.html_in tests.
 """
 
-
 from io import StringIO
 
 import pytest
 
 from . import serialize, XMLNS_RE3
 
-from moin.utils.tree import html, moin_page, xlink, xml
 from moin.converters.html_in import Converter
+from moin.log import getLogger
+from moin.utils.tree import html, moin_page, xlink, xml
 
-from moin import log
-
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 etree = pytest.importorskip("lxml.etree")  # noqa
 
@@ -36,7 +34,7 @@ class Base:
 
     def do(self, input, path):
         string_to_parse = self.handle_input(input, args={})
-        logging.debug(f"After the HTML_IN conversion : {string_to_parse}")
+        logger.debug(f"After the HTML_IN conversion : {string_to_parse}")
         tree = etree.parse(StringIO(string_to_parse))
         print("string_to_parse = %s" % string_to_parse)
         assert tree.xpath(path, namespaces=self.namespaces_xpath)
@@ -96,6 +94,11 @@ class TestConverter(Base):
             # <page><body><p>paragraph</p><div>div</div></body></page>
             '/page/body/div/text()="Div"',
         ),
+        (
+            "<center>centered text</center>",
+            # <page><body><div html:class="center">centered text</div></body></page>
+            '/page/body/div[text()="centered text"][@html:class="center"]',
+        ),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
@@ -149,13 +152,13 @@ class TestConverter(Base):
     data = [
         (
             "<html><p><sub>sub</sub>script</p></html>",
-            # <page><body><p><span baseline-shift="sub">sub</span></p></body></page>
-            '/page/body/p/span[text()="sub"][@baseline-shift="sub"]',
+            # <page><body><p><sub>sub</sub></p></body></page>
+            '/page/body/p[sub="sub"]',
         ),
         (
             "<html><p><sup>super</sup>script</p></html>",
-            # <page><body><p><span baseline-shift="super">super</span></p></body></page>
-            '/page/body/p/span[text()="super"][@baseline-shift="super"]',
+            # <page><body><p><sup>super</sup></p></body></page>
+            '/page/body/p[sup="super"]',
         ),
         (
             "<html><p><u>underline</u></p></html>",
@@ -163,14 +166,19 @@ class TestConverter(Base):
             '/page/body/p/u[text()="underline"]',
         ),
         (
-            "<html><p><big>Test</big></p></html>",
-            # <page><body><p><span font-size="120%">Test</span></p></body></page>
-            '/page/body/p/span[text()="Test"][@font-size="120%"]',
+            "<html><p><big>bigger</big></p></html>",
+            # <page><body><p><span html:class="moin-big">bigger</span></p></body></page>
+            '/page/body/p/span[text()="bigger"][@html:class="moin-big"]',
         ),
         (
-            "<html><p><small>Test</small></p></html>",
-            # <page><body><p><span font-size="85%">Test</span></p></body></page>
-            '/page/body/p/span[text()="Test"][@font-size="85%"]',
+            '<html><p><span class="moin-small">smaller</span></p></html>',
+            # <page><body><p><span html:class="moin-small">smaller</span></p></body></page>
+            '/page/body/p/span[text()="smaller"][@html:class="moin-small"]',
+        ),
+        (
+            "<html><div><p><q>Inline quote</q></p></div></html>",
+            # <page><body><div><p><quote>Inline quote</quote></p></body></page>
+            '/page/body/div/p[quote="Inline quote"]',
         ),
         (
             "<html><p><ins>underline</ins></p></html>",
@@ -195,39 +203,94 @@ class TestConverter(Base):
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
-    def test_span(self, input, xpath):
+    def test_inline_elements(self, input, xpath):
         self.do(input, xpath)
 
+    # Many HTML elements have an equivalent Moin DOM tree element
     data = [
         (
-            "<html><p><abbr>Text</abbr></p></html>",
-            # <page><body><span html:class="html-abbr">Text</span></body></page>
-            '/page/body/p/span[text()="Text"][@html:class="html-abbr"]',
+            "<html><aside><p>tangentially related</p></aside></html>",
+            # <page><body><aside><p>tangentially related</p></aside></body></page>
+            '/page/body/aside/p[text()="tangentially related"]',
         ),
         (
-            "<html><p><acronym>Text</acronym></p></html>",
-            # <page><body><span html:class="html-acronym">Text</span></body></page>
-            '/page/body/p/span[text()="Text"][@html:class="html-acronym"]',
+            "<html><div><blockquote>Block quote</blockquote></div></html>",
+            # <page><body><div><blockquote>Block quote</blockquote></body></page>
+            '/page/body/div[blockquote="Block quote"]',
         ),
         (
-            "<html><p><address>Text</address></p></html>",
-            # <page><body><span html:class="html-address">Text</span></body></page>
-            '/page/body/p/span[text()="Text"][@html:class="html-address"]',
-        ),
-        (
-            "<html><p><dfn>Text</dfn></p></html>",
-            # <page><body><span html:class="html-dfn">Text</span></body></page>
-            '/page/body/p/span[text()="Text"][@html:class="html-dfn"]',
-        ),
-        (
-            "<html><p><kbd>Text</kbd></p></html>",
-            # <page><body><span html:class="html-kbd">Text</span></body></page>
-            '/page/body/p/span[text()="Text"][@html:class="html-kbd"]',
+            '<html><figure><img src="uri:test" /><figcaption>Testbild</figcaption></figure></html>',
+            # <page><body><figure><object xlink:href="uri:test" /><figcaption>Testbild</figcaption></figure></body></page>
+            '/page/body/figure/figcaption[text()="Testbild"]',
         ),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
-    def test_span_html_element(self, input, xpath):
+    def test_symmetric_elements(self, input, xpath):
+        self.do(input, xpath)
+
+    # HTML elements without equivalent Moin DOM tree elements
+    # are represented by the "html-tag" attribute:
+    data = [
+        (
+            "<html><p><abbr>e.g.</abbr></p></html>",
+            # <page><body><span html-tag="abbr">e.g.</span></body></page>
+            '/page/body/p/span[text()="e.g."][@html-tag="abbr"]',
+        ),
+        (  # in HTML5, <acronym> is deprecated in favour of <abbr>
+            "<html><p><acronym>AC/DC</acronym></p></html>",
+            # <page><body><span html-tag="abbr">AC/DC</span></body></page>
+            '/page/body/p/span[text()="AC/DC"][@html-tag="abbr"]',
+        ),
+        (  # <address> is a block-level element
+            "<html><address>webmaster@example.org</address></html>",
+            # <page><body><div html-tag="address">webmaster@example.org</div></body></page>
+            '/page/body/div[text()="webmaster@example.org"][@html-tag="address"]',
+        ),
+        (
+            "<html><p><cite>Hamlet</cite></p></html>",
+            # <page><body><emphasis html-tag="cite">Hamlet</emphasis></body></page>
+            '/page/body/p/emphasis[text()="Hamlet"][@html-tag="cite"]',
+        ),
+        (
+            "<html><p><dfn>term</dfn></p></html>",
+            # <page><body><emphasis html-tag="dfn">term</emphasis></body></page>
+            '/page/body/p/emphasis[text()="term"][@html-tag="dfn"]',
+        ),
+        (
+            "<html><p><i>alternate voice</i></p></html>",
+            # <page><body><p><emphasis html-tag="i">alternate voice</emphasis></body></page>
+            '/page/body/p/emphasis[text()="alternate voice"][@html-tag="i"]',
+        ),
+        (
+            "<html><p><mark>highlight</mark></p></html>",
+            # <page><body><u html-tag="mark">highlight</u></body></page>
+            '/page/body/p/u[text()="highlight"][@html-tag="mark"]',
+        ),
+        (
+            "<html><p><small>fine print</small></p></html>",
+            # <page><body><p><span html-tag="small">fine print</span></p></body></page>
+            '/page/body/p/span[text()="fine print"][@html-tag="small"]',
+        ),
+        (
+            "<html><p><var>n</var></p></html>",
+            # <page><body><emphasis html-tag="var">n</emphasis></body></page>
+            '/page/body/p/emphasis[text()="n"][@html-tag="var"]',
+        ),
+        (  # explicitly ignored tags are dropped together with their content
+            "<p>Press <button>here!</button></p>",
+            # <page><body><p>Press </p></body></page>
+            '/page/body/p[text()="Press "]',
+        ),
+        (  # unknown tags are dropped but the content is kept
+            "<p><custom>unknown tag</custom></p>",
+            # <page><body><p>unknown tag</p></body></page>
+            '/page/body/p[text()="unknown tag"]',
+        ),
+    ]
+
+    @pytest.mark.parametrize("input,xpath", data)
+    def test_other_html_elements(self, input, xpath):
         self.do(input, xpath)
 
     data = [
@@ -241,11 +304,17 @@ class TestConverter(Base):
             # <page><body><div><p><a xlink:href="http://www.base-url.com/myPage.html">Test</a></p></div></body></page>
             '/page/body/div/p/a[@xlink:href="http://www.base-url.com/myPage.html"]',
         ),
-        # verify invalid or forbidden uri schemes are removed
+        # only approved URI schemes are used in a "href"
+        # (others are handled as part of a local item name):
         (
             """<html><p><a href="javascript:alert('hi')">Test</a></p></html>""",
-            # <page><body><p>javascript:alert('hi')</p></body></page>
-            """/page/body/p[text()="javascript:alert('hi')"]""",
+            # <page><body><p><a xlink:href="wiki.local:javascript:alert%28'hi'%29">Text</a></p></body></page>
+            """/page/body/p/a[text()="Test"][@xlink:href="wiki.local:javascript:alert%28'hi'%29"]""",
+        ),
+        (  # don't fail at an <a> without href
+            '<p><a class="selected">active</a></p>',
+            # <page><body><p><a html:class="selected">active</a></p></div></body></page>
+            '/page/body/p/a[text()="active"][@html:class="selected"]',
         ),
     ]
 
@@ -260,9 +329,14 @@ class TestConverter(Base):
             '/page/body/div[code="Code"]',
         ),
         (
+            "<html><p><kbd>Ctrl-X</kbd></p></html>",
+            # <page><body><kbd>Ctrl-X</kbd></body></page>
+            '/page/body/p[kbd="Ctrl-X"]',
+        ),
+        (
             "<html><div><samp>Code</samp></div></html>",
-            # <page><body><div><code>Code</code></div></body></page>
-            '/page/body/div[code="Code"]',
+            # <page><body><div><samp>Code</samp></div></body></page>
+            '/page/body/div[samp="Code"]',
         ),
         (
             "<html><pre>Code</pre></html>",
@@ -271,30 +345,18 @@ class TestConverter(Base):
         ),
         (
             "<html><p><tt>Code</tt></p></html>",
-            # <page><body><p><code>Code</code></p></body></page>
-            '/page/body/p[code="Code"]',
+            # <page><body><p><literal>Code</literal></p></body></page>
+            '/page/body/p[literal="Code"]',
+        ),
+        (
+            '<html><p><span class="monospaced">Literal</span></p></html>',
+            # <page><body><p><literal>Literal</literal></p></body></page>
+            '/page/body/p[literal="Literal"]',
         ),
     ]
 
     @pytest.mark.parametrize("input,xpath", data)
     def test_code(self, input, xpath):
-        self.do(input, xpath)
-
-    data = [
-        (
-            "<html><div><p><quote>Inline quote</quote></p></div></html>",
-            # <page><body><div><p><quote>Inline quote</quote></p></body></page>
-            '/page/body/div/p[quote="Inline quote"]',
-        ),
-        (
-            "<html><div><blockquote>Block quote</blockquote></div></html>",
-            # <page><body><div><blockquote>Block quote</blockquote></body></page>
-            '/page/body/div[blockquote="Block quote"]',
-        ),
-    ]
-
-    @pytest.mark.parametrize("input,xpath", data)
-    def test_quote(self, input, xpath):
         self.do(input, xpath)
 
     data = [
@@ -333,11 +395,16 @@ class TestConverter(Base):
             # <page><body><div><list><list-item><list-item-label>Label</list-item-label><list-item-body>Item</list-item-body></list-item></list></div></body></page>
             '/page/body/div/list/list-item[list-item-label="Label"][list-item-body="Item"]',
         ),
-        (
+        (  # <dir> is a variant of <ul>, deprecated (already in HTML 4.1)
             "<html><div><dir><li>Item</li></dir></div></html>",
             # <page><body><div><list item-label-generate="unordered"><list-item><list-item-body>Item</list-item-body></list-item></list></div></page></body></page>
             '/page/body/div/list[@item-label-generate="unordered"]/list-item[list-item-body="Item"]',
         ),
+        # (  # <menu> is a "semantic alternative" of <ul>. TODO: ignore or map to unordered list?
+        #     "<menu><li>Item</li></menu>",
+        #     # <page><body><list item-label-generate="unordered"><list-item><list-item-body>Item</list-item-body></list-item></list></page></body></page>
+        #     '/page/body/list[@item-label-generate="unordered"]/list-item[list-item-body="Item"]',
+        # ),
         (
             "<div><ul><li>Item 1</li><li>Item 2</li><li>Item 3</li></ul></div>",
             # <page><body><div><list item-label-generate="unordered"><list-item><list-item-body>Item 1</list-item-body></list-item><list-item><list-item-body>Item 2</list-item-body></list-item><list-item><list-item-body>Item 3</list-item-body></list-item></list></div></page></body></page>

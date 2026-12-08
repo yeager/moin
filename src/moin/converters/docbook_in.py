@@ -14,38 +14,41 @@ for backward compatibility:
 - ulink
 """
 
+from __future__ import annotations
+
+from typing import Any, Final, TYPE_CHECKING
+
 import re
 
 from emeraldtree import ElementTree as ET
 
-try:
-    from flask import g as flaskg
-except ImportError:
-    # in case converters become an independent package
-    flaskg = None
-
+from moin.converters.base import ConverterBase
+from moin.log import getLogger
 from moin.utils.iri import Iri
 from moin.utils.mime import Type, type_moin_document
 from moin.utils.tree import moin_page, xlink, docbook, xml, html, xinclude
 
 from . import default_registry
-from ._util import allowed_uri_scheme, decode_data, normalize_split_text
+from ._util import decode_data, normalize_split_text, sanitise_uri_scheme
 
-from moin import log
+if TYPE_CHECKING:
+    from emeraldtree.ElementTree import Element
+    from moin.converters._args import Arguments
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
+logger = getLogger(__name__)
 
 
 class NameSpaceError(Exception):
     pass
 
 
-def XML(text, parser=None):
+def XML(text, add_lineno: bool, parser: XMLParser | None = None) -> Element:
     """
     Copied from EmeraldTree/tree.py to force use of local XMLParser class override.
     """
     if not parser:
-        parser = XMLParser(target=ET.TreeBuilder())
+        parser = XMLParser(target=ET.TreeBuilder(), add_lineno=add_lineno)
     parser.feed(text)
     return parser.close()
 
@@ -56,27 +59,31 @@ class XMLParser(ET.XMLParser):
 
     There is no need to subclass all tree.py classes and procedures with stubs because this
     modified _start_list is only needed during the initial construction of the DOM when
-    flaskg.add_lineno_attr may be True.
+    `add_lineno` may be True.
     """
+
+    def __init__(self, html=0, target=None, encoding=None, add_lineno=False):
+        super().__init__(html, target, encoding)
+        self.add_lineno = add_lineno
 
     def _start_list(self, tag, attrib_in):
         elem = super()._start_list(tag, attrib_in)
-        if flaskg and getattr(flaskg, "add_lineno_attr", False):
+        if self.add_lineno:
             elem.attrib[html.data_lineno] = self._parser.CurrentLineNumber
         return elem
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Convert application/docbook+xml -> x.moin.document.
     """
 
     # Namespace of our input data
-    docbook_namespace = {docbook.namespace: "docbook"}
+    docbook_namespace: Final = {docbook.namespace: "docbook"}
 
-    # DocBook elements that are completely ignored by our converter
+    # DocBook elements that are completely and silently ignored by our converter
     # We do not even process children of these elements
-    ignored_tags = {
+    ignored_tags: Final = {
         # Info elements
         "abstract",
         "artpagenums",
@@ -143,7 +150,6 @@ class Converter:
         "bibliorelation",
         "citation",
         "citerefentry",
-        "citetitle",
         # Callout elements
         "callout",
         "calloutlist",
@@ -246,19 +252,23 @@ class Converter:
 
     # DocBook inline elements which does not have equivalence in the DOM
     # tree, but we keep the information using <span element='tag.name'>
-    inline_tags = {
+    inline_tags: Final = {
         "abbrev",
         "address",
         "accel",
         "acronym",
-        "alt",
         "affiliation",
+        "alt",  # alternative form of info or tooltip (cf. HTML "alt" or "title" attributes)
+        "anchor",
+        "application",
         "city",
         "command",
         "constant",
         "country",
         "database",
         "date",
+        "email",
+        "envar",
         "errorcode",
         "errorname",
         "errortext",
@@ -272,6 +282,7 @@ class Converter:
         "hardware",
         "holder",
         "honorific",
+        "inlineequation",
         "jobtitle",
         "keycap",
         "keycode",
@@ -279,10 +290,12 @@ class Converter:
         "keysym",
         "lineannotation",
         "manvolnum",
+        "mathphrase",
         "mousebutton",
         "option",
         "optional",
         "package",
+        "parameter",
         "person",
         "personname",
         "phone",
@@ -300,17 +313,16 @@ class Converter:
         "symbol",
         "systemitem",
         "termdef",
+        "token",
         "type",
         "uri",
-        "userinput",
         "wordasword",
         "varname",
-        "anchor",
     }
 
     # DocBook block element which does not have equivalence in the DOM
     # tree, but we keep the information using <div html:class='tag.name'>
-    block_tags = {
+    block_tags: Final = {
         "acknowledgements",
         "appendix",
         "article",
@@ -322,14 +334,13 @@ class Converter:
         "dedication",
         "epigraph",
         "example",
-        "figure",
         "equation",
+        "formalpara",
         "part",
         "partintro",
         "screenshoot",
         "set",
         "setindex",
-        "sidebar",
         "simplesect",
         "subtitle",
         "synopsis",
@@ -338,18 +349,18 @@ class Converter:
         "taskprerequisites",
         "taskrelated",
         "tasksummary",
-        "title",
+        "title",  # TODO: <title> in a <figure> should become a <figcaption>
     }
 
     # DocBook has admonition as individual element, but the DOM Tree
     # has only one element for it, so we will convert all the DocBook
     # admonitions in this list, into the admonition element of the DOM Tree.
-    admonition_tags = {"attention", "caution", "danger", "error", "hint", "important", "note", "tip", "warning"}
+    admonition_tags: Final = {"attention", "caution", "danger", "error", "hint", "important", "note", "tip", "warning"}
 
     # DocBook can handle three kinds of media: audio, image, video.
     # TODO: a media format attribute is optional, e.g.: <imagedata format="jpeg" fileref="jpeg.jpg"/>
     #     XXX: quality of supported formats list is suspect, see below
-    media_tags = {
+    media_tags: Final = {
         # <tagname>: (<formats list>, <child tagname>, <mime type>)
         "audioobject": (
             ["x-wav", "mpeg", "ogg", "webm"],  # XXX: none of these are in http://docbook.org/tdg/en/html/audiodata.html
@@ -369,39 +380,46 @@ class Converter:
     }
 
     # DocBook tags which can be convert directly to a DOM Tree element
-    simple_tags = {
+    simple_inline_tags: Final = {
         "code": moin_page.code,
-        "computeroutput": moin_page.code,
+        "computeroutput": moin_page.samp,
+        "glossterm": moin_page("list-item-label"),
+        "literal": moin_page.literal,
+        "markup": moin_page.code,
+        "phrase": moin_page.span,
+        "quote": moin_page.quote,
+        "subscript": moin_page.sub,
+        "superscript": moin_page.sup,
+        "userinput": moin_page.kbd,
+    }
+
+    simple_tags: Final = {
+        "figure": moin_page.figure,
         "glossdef": moin_page("list-item-body"),
         "glossentry": moin_page("list-item"),
         "glosslist": moin_page("list"),
-        "glossterm": moin_page("list-item-label"),
-        "literal": moin_page.code,
-        "markup": moin_page.code,
-        "para": moin_page.p,
-        "phrase": moin_page.span,
+        "informalfigure": moin_page.figure,
+        "listitem": moin_page("list-item-body"),
         "programlisting": moin_page.blockcode,
-        "quote": moin_page.quote,
         "row": moin_page("table-row"),
         "screen": moin_page.blockcode,
         "simpara": moin_page.p,
         "term": moin_page("list-item-label"),
-        "listitem": moin_page("list-item-body"),
         "thead": moin_page("table-header"),
         "tfoot": moin_page("table-footer"),
         "tbody": moin_page("table-body"),
         "tr": moin_page("table-row"),
         "variablelist": moin_page("list"),
         "varlistentry": moin_page("list-item"),
+        **simple_inline_tags,
     }
 
     # Other block elements which can be root element.
-    root_tags = {
+    root_tags: Final = {
         "blockquote",
         "formalpara",
         "informalequation",
         "informalexample",
-        "informalfigure",
         "informalfigure",
         "orderedlist",
         "sect1",
@@ -420,28 +438,23 @@ class Converter:
     sect_re = re.compile("sect[1-5]")
 
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, data, contenttype=None, arguments=None):
+    def __call__(self, data: Any, contenttype: str | None = None, arguments: Arguments | None = None) -> Element:
         text = decode_data(data, contenttype)
-        content = normalize_split_text(text)
-        docbook_str = "\n".join(content)
+        lines = normalize_split_text(text)
+        content = "\n".join(lines)
 
         # Initalize our attributes
         self.section_depth = 0
         self.heading_level = 0
         self.is_section = False
 
-        # We store the standard attributes of an element.
-        # Once we have been able to put it into an output element,
-        # we clear this attribute.
-        self.standard_attribute = {}
-
         # We will create an element tree from the DocBook content
         try:
-            # XXX: The XML parser need bytestring.
-            tree = XML(docbook_str.encode("utf-8"))  # using local XML override, not ET.XML
+            # using local XML override, not ET.XML
+            tree = XML(content, self.add_lineno)
         except ET.ParseError as detail:
             return self.error(str(detail))
 
@@ -489,9 +502,6 @@ class Converter:
         """
         Return a new element for the DocBook Tree.
         """
-        if self.standard_attribute:
-            attrib.update(self.standard_attribute)
-            self.standard_attribute = {}
         return ET.Element(tag, attrib=attrib, children=children)
 
     def new_copy(self, tag, element, depth, attrib):
@@ -500,24 +510,29 @@ class Converter:
 
         It first converts the children of the element,
         and then the element itself.
+
+        The "standard attributes" `xml:id`, `xml:base`, `xml:lang`,
+        and `html:data-lineno` are copied to the new element.
+        Attributes in `attrib` have precedence.
         """
+        attrib = self.get_standard_attributes(element) | attrib
         children = self.do_children(element, depth)
         return self.new(tag, attrib, children)
 
-    def get_standard_attributes(self, element):
+    def get_standard_attributes(self, element) -> dict:
         """
-        We will extract the standard attributes of the element, if any.
-        We save the result in our standard attribute.
+        Return the "standard attributes" of `element`.
+
+        Return a dictionary with the `common attributes`_ "xml:id",
+        "xml:base", and "xml:lang", and the Moin-added "html:data-lineno".
+
+        __ https://tdg.docbook.org/tdg/5.1/ref-elements.html#common.attributes
         """
         result = {}
         for key, value in element.attrib.items():
-            if key.uri == xml and key.name in ["id", "base", "lang"] or key.name == "data-lineno":
+            if key in (xml.id, xml.base, xml.lang, html.data_lineno):
                 result[key] = value
-        if result:
-            # We clear standard_attribute, if ancestror attribute
-            # was stored and has not been written in to the output,
-            # anyway the new standard attributes will get higher priority
-            self.standard_attribute = result
+        return result
 
     def visit(self, element, depth):
         """
@@ -570,7 +585,7 @@ class Converter:
 
         # We should ignore this element
         if element.tag.name in self.ignored_tags:
-            logging.warning(f"Ignored tag:{element.tag.name}")
+            logger.warning(f"Ignored tag:{element.tag.name}")
             return
 
         # We have an admonition element
@@ -620,14 +635,14 @@ class Converter:
         object_data. If it is not possible, we return a paragraph
         with the content of text_object.
         """
-        attrib = {}
+        attrib = self.get_standard_attributes(element)
         preferred_format, data_tag, mimetype = self.media_tags[element.tag.name]
         if not object_data:
             if not text_object:
                 return
             else:
                 children = self.do_children(element, depth + 1)
-                return self.new(moin_page.p, attrib={}, children=children)
+                return self.new(moin_page.p, attrib, children)
         # We try to determine the best object to show
         for obj in object_data:
             format = obj.get("format")  # format is optional: <imagedata format="jpeg" fileref="jpeg.jpg"/>
@@ -646,7 +661,7 @@ class Converter:
         if object_to_show is None:
             # we could not find any suitable object, return the text_object replacement.
             children = self.do_children(text_object, depth + 1)
-            return self.new(moin_page.p, attrib={}, children=children)
+            return self.new(moin_page.p, attrib, children)
 
         href = object_to_show.get("fileref")
         if not href:
@@ -719,9 +734,14 @@ class Converter:
                     children.extend(self.do_children(child, depth + 1))
             else:
                 children.append(child)
-        attrib = {}
+        attrib = self.get_standard_attributes(element)
         attrib[moin_page("source")] = source[0]
         return self.new(moin_page.blockquote, attrib=attrib, children=children)
+
+    def visit_docbook_citetitle(self, element, depth):
+        # title of a creative work (analogous to HTML <cite>)
+        attrib = {moin_page("html-tag"): "cite"}
+        return self.new_copy(moin_page.emphasis, element, depth, attrib=attrib)
 
     def visit_docbook_emphasis(self, element, depth):
         """
@@ -741,48 +761,28 @@ class Converter:
         """
         Return a table within a table-cell.
         """
+        # "standard_attributes" go to the `table_element`
         table_element = self.new_copy(moin_page.table, element, depth, attrib={})
         return self.new(moin_page("table-cell"), attrib={}, children=[table_element])
 
     def visit_docbook_footnote(self, element, depth):
         """
-        <footnote> --> <note note-class="footnote"><note-body>
+        <footnote> --> <note note-class="footnote">
         """
-        attrib = {}
-        key = moin_page("note-class")
-        attrib[key] = "footnote"
-        children = self.new(moin_page("note-body"), attrib={}, children=self.do_children(element, depth))
-        if len(children) > 1:
+        attrib = self.get_standard_attributes(element) | {moin_page.note_class: "footnote"}
+        children = self.do_children(element, depth)
+        if len(children) > 1 and html.data_lineno in children[1].attrib:
             # must delete lineno because footnote will be placed near end of page and out of sequence
-            del children._children[1].attrib[html.data_lineno]
-        return self.new(moin_page.note, attrib=attrib, children=[children])
+            del children[1].attrib[html.data_lineno]
+        return self.new(moin_page.note, attrib, children)
 
-    def visit_docbook_formalpara(self, element, depth):
+    def visit_docbook_footnoteref(self, element, depth):
         """
-        <formalpara>
-          <title>Heading</title>
-          <para>Text</para>
-        </formalpara>
-          --> <p html:title="Heading">Text</p>
+        <footnoteref linkend='fn' /> --> <noteref xlink:href='#fn' />
         """
-        for child in element:
-            if isinstance(child, ET.Element):
-                if child.tag.name == "title":
-                    title_element = child
-                if child.tag.name == "para":
-                    para_element = child
-
-        if not title_element:
-            # XXX: Improve error
-            raise SyntaxError("title child missing for formalpara element")
-        if not para_element:
-            # XXX: Improve error
-            raise SyntaxError("para child missing for formalpara element")
-
-        children = self.do_children(para_element, depth + 1)[0]
-        attrib = {}
-        attrib[html("title")] = title_element[0]
-        return self.new(moin_page.p, attrib=attrib, children=children)
+        attrib = self.get_standard_attributes(element)
+        attrib[xlink.href] = Iri(fragment=element.get("linkend"))
+        return self.new(moin_page.noteref, attrib, children=[])
 
     def visit_docbook_informalequation(self, element, depth):
         """
@@ -798,14 +798,6 @@ class Converter:
         """
         attrib = {}
         attrib[html.class_] = "db-example"
-        return self.new_copy(moin_page("div"), element, depth, attrib=attrib)
-
-    def visit_docbook_informalfigure(self, element, depth):
-        """
-        <informalfigure> --> <div html:class="figure">
-        """
-        attrib = {}
-        attrib[html.class_] = "db-figure"
         return self.new_copy(moin_page("div"), element, depth, attrib=attrib)
 
     def visit_docbook_inline(self, element, depth):
@@ -828,7 +820,8 @@ class Converter:
 
     def visit_docbook_inlinemediaobject(self, element, depth):
         data_element = self.visit_data_object(element, depth)
-        attrib = {html.class_: "db-inlinemediaobject"}
+        attrib = self.get_standard_attributes(element)
+        attrib[html.class_] = "db-inlinemediaobject"
         return self.new(moin_page.span, attrib=attrib, children=[data_element])
 
     def visit_docbook_itemizedlist(self, element, depth):
@@ -858,12 +851,10 @@ class Converter:
         if element.attrib.get(xlink.title_):
             attrib[html.title_] = element.attrib.get(xlink.title_)
         href = element.attrib.get(xlink.href)
+        iri = sanitise_uri_scheme(href or "")
         linkend = element.get("linkend")
         if linkend:
-            href = "".join(["#", linkend])
-        iri = Iri(href)
-        if iri.scheme is None:
-            iri.scheme = "wiki.local"
+            iri.fragment = linkend
         attrib[xlink.href] = iri
         return self.new_copy(moin_page.a, element, depth, attrib)
 
@@ -876,7 +867,8 @@ class Converter:
 
     def visit_docbook_mediaobject(self, element, depth):
         data_element = self.visit_data_object(element, depth)
-        attrib = {html.class_: "db-mediaobject"}
+        attrib = self.get_standard_attributes(element)
+        attrib[html.class_] = "db-mediaobject"
         return self.new(moin_page.div, attrib=attrib, children=[data_element])
 
     def visit_docbook_olink(self, element, depth):
@@ -886,9 +878,10 @@ class Converter:
         """
         targetdoc = element.get("targetdoc")
         targetptr = element.get("targetptr")
-        if targetdoc and targetptr and allowed_uri_scheme(targetdoc):
-            attrib = {}
-            attrib[xlink.href] = "".join([targetdoc, "#", targetptr])
+        if targetdoc and targetptr:
+            iri = sanitise_uri_scheme(targetdoc)
+            iri.fragment = targetptr
+            attrib = {xlink.href: iri}
             return self.new_copy(moin_page.a, element, depth, attrib=attrib)
 
     def visit_docbook_orderedlist(self, element, depth):
@@ -911,11 +904,46 @@ class Converter:
             attrib[key] = attribute_conversion[numeration]
         return self.visit_simple_list(moin_page.list, attrib, element, depth)
 
+    def visit_docbook_para(self, element, depth):
+        """
+        Convert DocBook paragraph.
+
+        The <para> element may contain block elements, so we need a <div>.
+        However, <para> is often used instead of <simplepara>,
+        so we check the content and convert to <p> if possible.
+        """
+        harmless_tags = (
+            self.ignored_tags  # ignored inclusive potential children
+            | self.inline_tags  # inline tags without matching moinpage element
+            | self.simple_inline_tags.keys()  # inline tags with homonymous moinpage element
+            | {  # inline tags with specific `visit_docbook_*()` method
+                "citetitle",
+                "emphasis",
+                "footnote",
+                "footnoteref",
+                "inlinequation",
+                "inlinemediaobject",
+                "link",
+                "olink",
+                "sbr",
+                "tag",
+                "trademark",
+                "ulink",
+            }
+        )
+        for child in element:
+            if isinstance(child, ET.Element):
+                if child.tag.name not in harmless_tags:
+                    # may be a block element -> return a <div>
+                    return self.visit_docbook_block(element, depth)
+        return self.new_copy(moin_page.p, element, depth, attrib={})
+
     def visit_docbook_sbr(self, element, depth):
         """
         <sbr /> --> <line-break />
         """
-        return self.new(moin_page("line-break"), attrib={}, children={})
+        attrib = self.get_standard_attributes(element)
+        return self.new(moin_page("line-break"), attrib, children=[])
 
     def visit_docbook_sect(self, element, depth):
         """
@@ -944,7 +972,7 @@ class Converter:
                     element.remove(child)
         heading_level = element.tag.name[4]
         key = moin_page("outline-level")
-        attrib = {}
+        attrib = self.get_standard_attributes(element)
         attrib[key] = heading_level
         return self.new(moin_page.h, attrib=attrib, children=title)
 
@@ -979,7 +1007,7 @@ class Converter:
                     # Remove the title element to avoid double conversion
                     element.remove(child)
         key = moin_page("outline-level")
-        attrib = {}
+        attrib = self.get_standard_attributes(element)
         attrib[key] = self.heading_level
         result.append(self.new(moin_page.h, attrib=attrib, children=title))
         result.extend(self.do_children(element, depth))
@@ -1054,6 +1082,13 @@ class Converter:
                 new.append(child)
         return ET.Element(moin_page.list, attrib={}, children=new)
 
+    def visit_docbook_sidebar(self, element, depth):
+        """
+        <sidebar> --> <aside html:class="sidebar">
+        """
+        attrib = {html.class_: "sidebar"}
+        return self.new_copy(moin_page("aside"), element, depth, attrib=attrib)
+
     def visit_docbook_simplelist(self, element, depth):
         """
         <simplelist> --> <list item-label-generate="unordered">
@@ -1064,29 +1099,11 @@ class Converter:
         attrib[key] = "unordered"
         return self.visit_simple_list(moin_page.list, attrib, element, depth)
 
-    def visit_docbook_subscript(self, element, depth):
-        """
-        <subscript> --> <span baseline-shift="sub">
-        """
-        attrib = {}
-        key = moin_page("baseline-shift")
-        attrib[key] = "sub"
-        return self.new_copy(moin_page.span, element, depth, attrib=attrib)
-
     def visit_docbook_substeps(self, element, depth):
         """
         Return the same elements than a procedure
         """
         return self.visit_docbook_procedure(element, depth)
-
-    def visit_docbook_superscript(self, element, depth):
-        """
-        <superscript> --> <span baseline-shift="super">
-        """
-        attrib = {}
-        key = moin_page("baseline-shift")
-        attrib[key] = "super"
-        return self.new_copy(moin_page.span, element, depth, attrib=attrib)
 
     def visit_docbook_procedure(self, element, depth):
         """
@@ -1135,7 +1152,7 @@ class Converter:
         class_attribute = element.get("class")
         namespace_attribute = element.get("namespace")
         # We create the attribute for our final element
-        attrib = {}
+        attrib = self.get_standard_attributes(element)
         children = []
         if class_attribute:
             attrib[html.class_] = "".join(["db-tag-", class_attribute])
@@ -1168,8 +1185,8 @@ class Converter:
                 children.append(trademark_entities[trademark_class])
         elif trademark_class == "service":
             # no entity name nor entity number defined for superscript SM
-            sup_attrib = {moin_page("baseline-shift"): "super"}
-            service_mark = self.new(moin_page.span, attrib=sup_attrib, children=["SM"])
+            service_mark = self.new(moin_page.sup, attrib={}, children=["SM"])
+            # TODO: use Unicode Character '℠' (8480, 0x2120)?
             children.append(service_mark)
         attrib = {html.class_: "db-trademark"}
         return self.new(moin_page.span, attrib=attrib, children=children)
@@ -1215,10 +1232,10 @@ class Converter:
         # The namespace does not always work, so we will try to retrive the attribute whatever
         if not href:
             for key, value in element.attrib.items():
-                if key.name == "url" and allowed_uri_scheme(value):
+                if key.name == "url":
                     href = value
-        key = xlink.href
-        attrib[key] = href
+        # ensure a safe scheme, fall back to wiki-internal reference:
+        attrib[xlink.href] = sanitise_uri_scheme(href)
         return self.new_copy(moin_page.a, element, depth, attrib=attrib)
 
     def visit_qandaentry_number(self, element, depth):
@@ -1379,10 +1396,7 @@ class Converter:
 
         We also add a <table-of-content> element if needed.
         """
-        attrib = {}
-        if self.standard_attribute:
-            attrib.update(self.standard_attribute)
-            self.standard_attribute = {}
+        attrib = self.get_standard_attributes(element)
         children = []
         children.append(self.visit(element, depth))
         # We show the table of content only if it is not empty

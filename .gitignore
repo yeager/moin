@@ -19,10 +19,12 @@ wiki_local/
 .idea/
 .pytest_cache/
 .tox/
+.venv/
 *.pyc
 *.pyo
 *.orig
 *.rej
+*~
 # files created by quickinstall.py
 activate.bat
 deactivate.bat

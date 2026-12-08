@@ -7,7 +7,6 @@
 MoinMoin - storage errors.
 """
 
-
 from moin.error import CompositeError
 
 
@@ -20,6 +19,12 @@ class StorageError(CompositeError):
 class BackendError(StorageError):
     """
     Raised if the backend couldn't commit the action.
+    """
+
+
+class ReadOnlyBackendError(BackendError):
+    """
+    Raised if a mutating operation on a read-only backend was attempted.
     """
 
 

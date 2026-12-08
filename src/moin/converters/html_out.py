@@ -1,5 +1,6 @@
 # Copyright: 2008 MoinMoin:BastianBlank
 # Copyright: 2010 MoinMoin:ValentinJaniaut
+# Copyright: 2026 MoinMoin:UlrichB
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
@@ -8,52 +9,43 @@ MoinMoin - HTML output converter.
 Convert an internal document tree into an HTML tree.
 """
 
+from __future__ import annotations
+
+from typing import Any, Container, Final, TYPE_CHECKING
+
 import re
 
-from flask import current_app as app
-from flask import g as flaskg
 from emeraldtree import ElementTree as ET
 from urllib.parse import urlencode
 from babel import Locale
 
-from moin import wikiutil
+from moin import current_app, flaskg, wikiutil
+from moin.constants.contenttypes import CONTENTTYPE_NONEXISTENT, CHARSET
+from moin.constants.keys import LANGUAGE
+from moin.converters._util import StyleAttrFilter, StyleConverter
+from moin.converters.base import ConverterBase
 from moin.i18n import _
 from moin.items import Item
+from moin.log import getLogger
 from moin.utils.iri import Iri
-from moin.utils.tree import html, moin_page, xlink, xml
-from moin.constants.contenttypes import CONTENTTYPE_NONEXISTENT, CHARSET
 from moin.utils.mime import Type, type_moin_document
-from moin.constants.keys import LANGUAGE
+from moin.utils.render import RenderContext
+from moin.utils.tree import html, moin_page, Name, xlink, xml
 
 from . import default_registry, ElementException
 
-from moin import log
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
-logging = log.getLogger(__name__)
-
-
-# strings not allowed in style attributes
-SUSPECT = {"/*", "/>", "\\", "`", "script", "&#", "http", "expression", "behavior"}
+logger = getLogger(__name__)
 
 
-def style_attr_filter(style):
-    """
-    If allow_style_attributes is True, check the style attribute for suspect strings; otherwise return ''.
-    """
-    if app.cfg.allow_style_attributes:
-        s = "".join(style.strip().lower().split())
-        if any(x in s for x in SUSPECT):
-            return " /*style suppressed, failed test for suspect strings*/ "
-        return style
-    return ""
-
-
-def convert_getlink_to_showlink(href):
+def convert_getlink_to_showlink(href: str) -> str:
     """
     If the incoming transclusion reference is within this domain, then remove "+get/<revision number>/".
     """
     if href.startswith("/"):
-        return re.sub(r"\+get/\+[0-9a-fA-F]+/", "", href)
+        href = re.sub(r"\+get/\+[0-9a-fA-F]+/", "", href)
     return href
 
 
@@ -73,19 +65,21 @@ def mark_item_as_transclusion(elem, href_or_item):
         elif hasattr(flaskg.user, LANGUAGE):
             elem.attrib[html.lang] = flaskg.user.language
         else:
-            elem.attrib[html.lang] = app.cfg.language_default
+            elem.attrib[html.lang] = current_app.cfg.language_default
         elem.attrib[html.dir] = Locale(elem.attrib[html.lang]).text_direction
     else:  # isinstance(href_or_item, Iri)
         href = href_or_item
     elem.attrib[html.data_href] = href
-    classes = elem.attrib.get(html.class_, "").split()
+    classes = elem.get(html.class_, "").split()
     classes.append("moin-transclusion")
     elem.attrib[html.class_] = " ".join(classes)
     return elem
 
 
 class Attribute:
-    """Adds the attribute with the HTML namespace to the output."""
+    """
+    Adds the attribute with the HTML namespace to the output.
+    """
 
     __slots__ = "key"
 
@@ -97,6 +91,12 @@ class Attribute:
 
 
 class Attributes:
+    """
+    Convert element attributes.
+    """
+
+    # This class is also used in ``markdown_out.py`` and ``includes.py``.
+
     namespaces_valid_output = frozenset([html])
 
     visit_class = Attribute("class")
@@ -107,14 +107,17 @@ class Attributes:
     visit_id = Attribute("id")
     visit_type = Attribute("type")  # IE8 needs <object... type="image/svg+xml" ...> to display SVG images
 
-    def __init__(self, element):
+    def __init__(
+        self, element, style_attr_filter: StyleAttrFilter, style_converter: StyleConverter | None = None
+    ) -> None:
         self.element = element
-
-        # Detect if we either namespace of the element matches the input or the
-        # output.
+        self.style_attr_filter = style_attr_filter
+        self.style_converter = style_converter
+        # Detect if the namespace of the element matches either the input
+        # or the output:
         self.default_uri_input = self.default_uri_output = None
         if element.tag.uri == moin_page:
-            self.default_uri_input = element.tag.uri
+            self.default_uri_input = moin_page
         if element.tag.uri in self.namespaces_valid_output:
             self.default_uri_output = element.tag.uri
 
@@ -125,33 +128,46 @@ class Attributes:
         if self.default_uri_input:
             return self.element.get(name)
 
-    def convert(self):
+    def convert(self, whitelist: Container[str] | None = None) -> dict[ET.QName, Iri | str]:
         new = {}
-        new_default = {}
+        new_default: dict[ET.QName, Iri | str] = {}
 
         for key, value in self.element.attrib.items():
-            if key == html.style:
-                value = style_attr_filter(value)
+
+            if whitelist and key.name not in whitelist:
+                continue
+
+            if key == html.style or key == moin_page.style:
+                # filter out bad style attributes
+                filter_result = self.style_attr_filter(value)
+                if filter_result == StyleAttrFilter.NOT_ALLOWED:
+                    continue
+                # replace suppressed value
+                elif filter_result == StyleAttrFilter.SUPPRESSED:
+                    value = " /*style suppressed, failed test for suspect strings*/ "
+                # ok, convert inline style into CSS classes
+                elif self.style_converter and (class_names := self.style_converter(value)):
+                    new[ET.QName("class", html.namespace)] = " ".join(class_names)
+                    continue
+
             if key.uri == moin_page:
-                # We never have _ in attribute names, so ignore them instead of
-                # create ambigues matches.
+                # We never have _ in attribute names, so ignore them instead of creating ambiguous matches.
                 if "_" not in key.name:
                     n = "visit_" + key.name.replace("-", "_")
-                    f = getattr(self, n, None)
-                    if f is not None:
-                        f(value, new)
+                    visitor = getattr(self, n, None)
+                    if visitor:
+                        visitor(value, new)
             elif key.uri in self.namespaces_valid_output:
                 new[key] = value
-            # We convert xml:id
-            elif key.uri == xml.namespace:
-                if key.name == "id" or key.name == "lang":
-                    new[ET.QName(key.name, html.namespace)] = value
+            # We convert xml:id and xml:lang
+            elif key in (xml.id, xml.lang):
+                new[html(key.name)] = value
             elif key.uri is None:
                 if self.default_uri_input and "_" not in key.name:
                     n = "visit_" + key.name.replace("-", "_")
-                    f = getattr(self, n, None)
-                    if f is not None:
-                        f(value, new_default)
+                    visitor = getattr(self, n, None)
+                    if visitor:
+                        visitor(value, new_default)
                 elif self.default_uri_output:
                     new_default[ET.QName(key.name, self.default_uri_output)] = value
 
@@ -161,18 +177,30 @@ class Attributes:
         return new_default
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Converter application/x.moin.document -> application/x.moin.document
     """
 
-    namespaces_visit = {moin_page: "moinpage"}
+    namespaces_visit: Final = {moin_page: "moinpage"}
 
-    # Inline tags which can be directly converted into an HTML element
-    direct_inline_tags = {"abbr", "address", "dfn", "kbd"}
+    def __init__(self, context: RenderContext, **kwargs: Any) -> None:
+        super().__init__()
+        self.context = context
+        self.style_attr_filter = StyleAttrFilter(context.allow_style_attributes)
+        self.style_converter = StyleConverter() if context.convert_inline_style else None
 
-    def __call__(self, element):
-        return self.visit(element)
+    def __call__(self, element: Any) -> Any:
+        result = self.visit(element)
+        # toplevel element of conversion result is expected to have html namespace
+        if result.tag.uri != html:
+            raise ElementException("Not a HTML document")
+        if self.style_converter:
+            self.context.css_classes |= self.style_converter.css_classes
+        return result
+
+    def make_attributes(self, elem) -> Attributes:
+        return Attributes(elem, self.style_attr_filter, self.style_converter)
 
     def do_children(self, element):
         new = []
@@ -189,7 +217,15 @@ class Converter:
         return new
 
     def new_copy(self, tag, element, attrib={}):
-        attrib_new = Attributes(element).convert()
+        # Check for an alternative_tagname:
+        html_tagname = element.get(moin_page.html_tag)
+        if html_tagname:
+            tag = html(html_tagname)
+        # Unknown elements have a tag of type QName but we require Name instances
+        if not isinstance(tag, Name):
+            tag = Name(tag.name, tag.uri)
+        # Convert attributes and children:
+        attrib_new = self.make_attributes(element).convert()
         attrib_new.update(attrib)
         children = self.do_children(element)
         return tag(attrib_new, children)
@@ -197,13 +233,12 @@ class Converter:
     def visit(self, elem):
         uri = elem.tag.uri
         name = self.namespaces_visit.get(uri, None)
-        if name is not None:
-            n = "visit_" + name
-            f = getattr(self, n, None)
-            if f is not None:
-                return f(elem)
+        if name:
+            visitor = getattr(self, "visit_" + name, None)
+            if visitor:
+                return visitor(elem)
 
-        # Element with unknown namespaces are just copied
+        # Elements with unknown namespaces are just copied
         return self.new_copy(elem.tag, elem)
 
     def visit_moinpage(self, elem):
@@ -212,7 +247,7 @@ class Converter:
         if f:
             return f(elem)
 
-        # Unknown element are just copied
+        # Unknown elements are just copied
         return self.new_copy(elem.tag, elem)
 
     def visit_moinpage_a(self, elem):
@@ -226,15 +261,28 @@ class Converter:
         # html attributes are copied by default (html.target, html.class, html.download...
         return self.new_copy(html.a, elem, attrib)
 
+    valid_admonition_classes: Final = {
+        "attention",
+        "caution",
+        "danger",
+        "error",
+        "hint",
+        "important",
+        "note",
+        "tip",
+        "warning",
+    }
+
     def visit_moinpage_admonition(self, elem):
-        """Used by reST and docbook."""
+        # Used by reST and docbook
         attrib = {}
-        valid_classes = {"attention", "caution", "danger", "error", "hint", "important", "note", "tip", "warning"}
-        cls = elem.get(moin_page.type)
-        if cls in valid_classes:
+        cls = elem.attrib.pop(moin_page.type, None)
+        if cls in self.valid_admonition_classes:
             attrib[html.class_] = cls
-        elem.attrib = {}
         return self.new_copy(html.div, elem, attrib)
+
+    def visit_moinpage_aside(self, elem):
+        return self.new_copy(html.aside, elem)
 
     def visit_moinpage_audio(self, elem):
         href = elem.get(xlink.href, None)
@@ -250,15 +298,15 @@ class Converter:
         """
         Avoid creation of a div used only for its data-lineno attrib.
         """
-        if elem.attrib.get(html.data_lineno, None) and isinstance(elem[0][0], ET.Element):
+        if elem.get(html.data_lineno) and isinstance(elem[0][0], ET.Element):
             # {{{#!wiki\ntext\n}}}
             elem[0][0].attrib[html.data_lineno] = elem.attrib[html.data_lineno]
-            elem[0][0].attrib[moin_page.class_] = elem[0][0].attrib.get(moin_page.class_, "") + " moin-nowiki"
+            elem[0][0].attrib[moin_page.class_] = elem[0][0].get(moin_page.class_, "") + " moin-nowiki"
             return self.do_children(elem)
-        if elem.attrib.get(html.data_lineno, None) and isinstance(elem[0][0], str) and isinstance(elem[0], ET.Element):
+        if elem.get(html.data_lineno) and isinstance(elem[0][0], str) and isinstance(elem[0], ET.Element):
             # {{{\ntext\n}}} OR {{{#!highlight python\ndef xx:\n}}}
             elem[0].attrib[html.data_lineno] = elem.attrib[html.data_lineno]
-            elem[0].attrib[moin_page.class_] = elem[0].attrib.get(moin_page.class_, "") + " moin-nowiki"
+            elem[0].attrib[moin_page.class_] = elem[0].get(moin_page.class_, "") + " moin-nowiki"
             return self.do_children(elem)
         # {{{\n{{{{{\ntext\n}}}}}\n}}}  # data_lineno not available, parent will have class=moin-nowiki
         return self.new_copy(html.div, elem)
@@ -286,10 +334,37 @@ class Converter:
         return self.new_copy(html.em, elem)
 
     def visit_moinpage_figure(self, elem):
-        return self.new_copy(html.figure, elem)
+        attrib = self.make_attributes(elem).convert()
+
+        figure_children = []
+        caption_children = []
+
+        for child in elem:
+            if not isinstance(child, ET.Element):
+                figure_children.append(child)
+                continue
+
+            result = self.visit(child)
+            if result is None:
+                continue
+            elif not isinstance(result, (list, tuple)):
+                result = (result,)
+
+            if child.tag == moin_page.figcaption:
+                # Add title and optional legend in a final <figcaption> to produce valid HTML5
+                caption_children.append(html.p({}, [html.strong({}, result)]))
+            elif child.tag == moin_page.p:
+                caption_children.extend(result)
+            else:
+                figure_children.extend(result)
+
+        if caption_children:
+            figure_children.append(html.figcaption({}, caption_children))
+
+        return html.figure(attrib, figure_children)
 
     def visit_moinpage_figcaption(self, elem):
-        return self.new_copy(html.figcaption, elem)
+        return self.do_children(elem)
 
     def visit_moinpage_h(self, elem):
         level = elem.get(moin_page.outline_level, 1)
@@ -316,7 +391,16 @@ class Converter:
                     error = item
 
         if body:
-            return self.new_copy(html.span, item)
+            child = body[0] if len(body) == 1 else None
+
+            if getattr(child, "tag", None):
+                # don't wrap tables and paragraphs in span or div
+                if child.tag.name == "p":
+                    return self.do_children(child)
+                if child.tag.name == "table":
+                    return self.do_children(body)
+
+            return self.new_copy(html.span, body)
 
         if error:
             if len(error):
@@ -336,12 +420,15 @@ class Converter:
     def visit_moinpage_ins(self, elem):
         return self.new_copy(html.ins, elem)
 
+    def visit_moinpage_kbd(self, elem):
+        return self.new_copy(html.kbd, elem)
+
     def visit_moinpage_line_break(self, elem):
         # TODO: attributes?
         return html.br()
 
-    def visit_moinpage_line_blk(self, elem):
-        return self.new_copy(html.div, elem, attrib={html.class_: "moin-line-blk"})
+    def visit_moinpage_line_block_line(self, elem):
+        return self.new_copy(html.div, elem, attrib={html.class_: "moin-line-block-line"})
 
     def visit_moinpage_line_block(self, elem):
         """
@@ -353,7 +440,7 @@ class Converter:
         return self.new_copy(html.div, elem, attrib={html.class_: "moin-line-block"})
 
     def visit_moinpage_list(self, elem):
-        attrib = Attributes(elem)
+        attrib = self.make_attributes(elem)
         attrib_new = attrib.convert()
         generate = attrib.get("item-label-generate")
 
@@ -362,21 +449,21 @@ class Converter:
                 style = attrib.get("list-style-type")
                 if style:
                     if style == "upper-alpha":
-                        attrib_new[html("class")] = "moin-upperalpha-list"
+                        attrib_new[html.class_] = "moin-upperalpha-list"
                     elif style == "upper-roman":
-                        attrib_new[html("class")] = "moin-upperroman-list"
+                        attrib_new[html.class_] = "moin-upperroman-list"
                     elif style == "lower-roman":
-                        attrib_new[html("class")] = "moin-lowerroman-list"
+                        attrib_new[html.class_] = "moin-lowerroman-list"
                     elif style == "lower-alpha":
-                        attrib_new[html("class")] = "moin-loweralpha-list"
+                        attrib_new[html.class_] = "moin-loweralpha-list"
                 start_number = attrib.get("list-start")
                 if start_number:
-                    attrib_new[html("start")] = start_number
+                    attrib_new[html.start] = start_number
                 ret = html.ol(attrib_new)
             elif generate == "unordered":
                 style = attrib.get("list-style-type")
                 if style and style == "no-bullet":
-                    attrib_new[html("class")] = "moin-nobullet-list"
+                    attrib_new[html.class_] = "moin-nobullet-list"
                 ret = html.ul(attrib=attrib_new)
             else:
                 raise ElementException(f'page:item-label-generate does not support "{generate}"')
@@ -411,7 +498,7 @@ class Converter:
         list-item tag.name for entire list where moinwiki and reST have one list-item tag.name for
         each entry in list.
         """
-        attrib = Attributes(elem)
+        attrib = self.make_attributes(elem)
         attrib_new = attrib.convert()
         ret = html.dl(attrib=attrib_new)
         for item in elem:
@@ -421,6 +508,11 @@ class Converter:
                 elif item.tag.name == "list-item-body":
                     ret.append(self.new_copy(html.dd, item))
         return ret
+
+    def visit_moinpage_literal(self, elem):
+        """Inline literal text (user input, computer output, etc.)."""
+        attrib = {html.class_: "monospaced"}
+        return self.new_copy(html.span, elem, attrib)
 
     def eval_object_type(self, mimetype, href):
         """
@@ -436,6 +528,8 @@ class Converter:
             # Nothing else worked...try using <object>
             return "object"
 
+    object_attr_whitelist: Final = {"width", "height", "alt", "class", "data-href", "style", "title"}
+
     def visit_moinpage_object(self, elem):
         """
         elem of type img are converted to img tags here, others are left as object tags.
@@ -444,18 +538,14 @@ class Converter:
         and follow html5 rules to place right attributes within img and object tags.
         """
         href = elem.get(xlink.href, None)
-        attrib = {}
 
-        whitelist = ["width", "height", "alt", "class", "data-href", "style", "title"]
-        for key in elem.attrib:
-            if key.name in whitelist:
-                if key.name == "style":
-                    attrib[key] = style_attr_filter(elem.attrib[key])
-                else:
-                    attrib[key] = elem.attrib[key]
+        # TODO: might we lose any relevant attributes?
+        attrib = self.make_attributes(elem).convert(self.object_attr_whitelist)
+
         mimetype = Type(_type=elem.get(moin_page.type_, CONTENTTYPE_NONEXISTENT))
         if elem.get(moin_page.type_):
             del elem.attrib[moin_page.type_]
+
         # Get the object type
         obj_type = self.eval_object_type(mimetype, href)
 
@@ -466,11 +556,17 @@ class Converter:
         # The return element
         new_elem = None
 
-        if href is not None:
+        alt = ""
+
+        if href:
+            if not isinstance(href, Iri):
+                href = Iri(href)
+
             # Set the attribute of the returned element appropriately
             attrib[attr] = href
-        alt = convert_getlink_to_showlink(str(href))
-        alt = re.sub(r"^/", "", alt)
+
+            alt = convert_getlink_to_showlink(str(href))
+            alt = re.sub(r"^/", "", alt)
 
         if obj_type == "img":
             # Images must have alt attribute in html5, but if user did not specify then default to url
@@ -486,12 +582,13 @@ class Converter:
             else:
                 # is an object
                 new_elem = html.object(attrib=attrib)
+
             # alt attr is invalid within object, audio, and video tags , append alt text to existing child
             # alt text will be transclusion alt field, item meta summary, or item name
-            if new_elem.attrib.get(html.alt):
+            if new_elem.get(html.alt):
                 if new_elem.text:
                     new_elem.append(" - ")
-                new_elem.append(new_elem.attrib.get(html.alt))
+                new_elem.append(new_elem.get(html.alt))
                 del new_elem.attrib[html.alt]
             else:
                 if new_elem.text:
@@ -499,8 +596,9 @@ class Converter:
                 new_elem.append(alt)
 
         if obj_type == "object" and getattr(href, "scheme", None):
-            # items similar to {{http://moinmo.in}} are marked here, other objects are marked in include.py
+            # items similar to {{https://moinmo.in}} are marked here, other objects are marked in include.py
             return mark_item_as_transclusion(new_elem, href)
+
         return new_elem
 
     def visit_moinpage_p(self, elem):
@@ -543,7 +641,7 @@ class Converter:
 
         if body:
             # returning a Div styled like a P avoids HTML validation errors
-            return self.new_copy(html.div, item, attrib={html.class_: "moin-p"})
+            return self.new_copy(html.div, body, attrib={html.class_: "moin-p"})
 
         elif error:
             if len(error):
@@ -566,42 +664,16 @@ class Converter:
     def visit_moinpage_samp(self, elem):
         return self.new_copy(html.samp, elem)
 
+    def visit_moinpage_sub(self, elem):
+        return self.new_copy(html.sub, elem)
+
+    def visit_moinpage_sup(self, elem):
+        return self.new_copy(html.sup, elem)
+
     def visit_moinpage_separator(self, elem):
         return self.new_copy(html.hr, elem)
 
     def visit_moinpage_span(self, elem):
-        # TODO : Fix bug if a span has multiple attributes
-        # Check for the attributes of span
-        attrib = Attributes(elem)
-        # Check for the baseline-shift (subscript or superscript)
-        generate = attrib.get("baseline-shift")
-        if generate:
-            if generate == "sub":
-                return self.new_copy(html.sub, elem)
-            elif generate == "super":
-                return self.new_copy(html.sup, elem)
-        generate = attrib.get("font-size")
-        if generate:
-            if generate == "85%":
-                attribute = {}
-                key = html("class")
-                attribute[key] = "moin-small"
-                return self.new_copy(html.span, elem, attribute)
-            elif generate == "120%":
-                attribute = {}
-                key = html("class")
-                attribute[key] = "moin-big"
-                return self.new_copy(html.span, elem, attribute)
-        generate = attrib.get("element")
-        if generate:
-            if generate in self.direct_inline_tags:
-                return self.new_copy(html(generate), elem)
-            else:
-                attribute = {}
-                key = html("class")
-                attribute[key] = f"element-{generate}"
-                return self.new_copy(html.span, elem, attribute)
-        # If no attributes are handled by our converter, just return span
         return self.new_copy(html.span, elem)
 
     def visit_moinpage_s(self, elem):
@@ -611,13 +683,13 @@ class Converter:
         return self.new_copy(html.strong, elem)
 
     def visit_moinpage_table(self, elem):
-        attrib = Attributes(elem).convert()
+        attrib = self.make_attributes(elem).convert()
         ret = html.table(attrib=attrib)
         caption = 1 if elem[0].tag.name == "caption" else 0
         for idx, item in enumerate(elem):
             tag = None
             if item.tag.uri == moin_page:
-                if len(elem) > 1 + caption and html("class") in attrib and "moin-wiki-table" in attrib[html("class")]:
+                if len(elem) > 1 + caption and html.class_ in attrib and "moin-wiki-table" in attrib[html.class_]:
                     # moinwiki tables require special handling because
                     # moinwiki_in converts "||header||\n===\n||body||\n===\n||footer||" into multiple table-body's
                     if idx == 0 + caption:
@@ -638,7 +710,7 @@ class Converter:
                     tag = html.caption
             elif item.tag.uri == html and item.tag.name in ("tbody", "thead", "tfoot"):
                 tag = item.tag
-            if tag is not None:
+            if tag:
                 ret.append(self.new_copy(tag, item))
         return ret
 
@@ -682,6 +754,7 @@ class SpecialPage:
         self._footnotes = []
         self._headings = []
         self._tocs = []
+        self._footnote_labels = {}  # mapping of footnote IDs to visible labels
 
     def add_footnote(self, elem):
         self._footnotes.append(elem)
@@ -728,10 +801,10 @@ class ConverterPage(Converter):
     """
 
     @classmethod
-    def _factory(cls, input, output, **kw):
-        return cls()
+    def _factory(cls, input: Type, output: Type, **kwargs) -> Self:
+        return cls(**kwargs)
 
-    def __call__(self, element):
+    def __call__(self, element: Any) -> Any:
         special_root = SpecialPage()
         self._special = [special_root]
         self._special_stack = [special_root]
@@ -811,12 +884,15 @@ class ConverterPage(Converter):
         if not id:
             id = self._id.gen_text("".join(elem.itertext()))
             elem.set(_tag_html_id, id)
-        try:
-            # do not create duplicate anchors to this heading when converting from one markup to another
-            if not elem[-1].attrib[html.class_] == "moin-permalink":
-                self._special_stack[-1].add_heading(elem, elem.level, id)
-        except (AttributeError, KeyError):
+
+        # do not create duplicate anchors to this heading when converting from one markup to another
+        last_elem = elem[-1] if len(elem) else None
+        last_elem_attributes = getattr(last_elem, "attrib", {})
+        last_elem_class = last_elem_attributes.get(html.class_)
+
+        if last_elem_class != "moin-permalink":
             self._special_stack[-1].add_heading(elem, elem.level, id)
+
         return elem
 
     def create_footnotes(self, top):
@@ -827,13 +903,14 @@ class ConverterPage(Converter):
         return footnotes_div
 
     def visit_moinpage_note(self, elem):
-        # TODO: Check note-class
+        # TODO: Check note-class? (As of 2026-05-20, it is always "footnote".)
+        #       note_class = elem.get(moin_page.note_class, "")
         top = self._special_stack[-1]
         if len(elem) == 0:
+            # <<FootNote>> without argument
             # explicit footnote placement:  show prior footnotes, empty stack, reset counter
             if len(top._footnotes) == 0:
                 return
-
             footnotes_div = self.create_footnotes(top)
             top.remove_footnotes()
             self._id.zero_id("note")
@@ -841,39 +918,33 @@ class ConverterPage(Converter):
             self._id.gen_id("note-placement")
             return footnotes_div
 
-        body = None
-        for child in elem:
-            if child.tag.uri == moin_page:
-                if child.tag.name == "note-body":
-                    body = self.do_children(child)
-
-        id = self._id.gen_id("note")
-        prefixed_id = "%s-%s" % (self._id.get_id("note-placement"), id)
-
-        elem_ref = ET.XML(
-            """
-<html:sup xmlns:html="{}" html:id="note-{}-ref" html:class="moin-footnote">
-<html:a html:href="#note-{}">{}</html:a>
-</html:sup>
-""".format(
-                html, prefixed_id, prefixed_id, id
-            )
-        )
+        label = self._id.gen_id("note")  # 1, 2, 3, ...
+        ID = f'note-{self._id.get_id("note-placement")}-{label}'  # note-1-1, note-1-2, ...
+        attrib = self.make_attributes(elem).convert()
+        if attrib.get(html.id_):
+            ID = attrib[html.id]
 
         elem_note = ET.XML(
-            """
-<html:p xmlns:html="{}" html:id="note-{}">
-<html:sup><html:a html:href="#note-{}-ref">{}</html:a></html:sup>
-</html:p>
-""".format(
-                html, prefixed_id, prefixed_id, id
-            )
+            f'<html:aside xmlns:html="{html}" html:id="{ID}" html:role="doc-footnote">'
+            f'<html:a html:href="#{ID}-ref">{label}</html:a>'
+            "</html:aside>"
         )
-
-        elem_note.extend(body)
+        elem_note.attrib.update(attrib)
+        elem_note.extend(self.do_children(elem))
         top.add_footnote(elem_note)
+        top._footnote_labels[ID] = label  # save mapping for additional references
 
-        return elem_ref
+        ref_attrib = {html.role: "doc-noteref", html.id_: f"{ID}-ref"}
+        ref_child = html.a(attrib={html.href: f"#{ID}"}, children=[label])
+        return html.sup(attrib=ref_attrib, children=[ref_child])
+
+    def visit_moinpage_noteref(self, elem):
+        # additional references to a note (footnote, ...)
+        top = self._special_stack[-1]  # SpecialPage instance `special_root`
+        href = str(elem.get(xlink.href, "#noteref with missing href"))
+        label = top._footnote_labels.get(href[1:], href)
+        child = html.a(attrib={html.href: href}, children=[label])
+        return html.sup(attrib={html.role: "doc-noteref"}, children=[child])
 
     def visit_moinpage_table_of_content(self, elem):
         try:

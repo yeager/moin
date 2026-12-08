@@ -17,8 +17,6 @@ from io import BytesIO
 import click
 
 from flask.cli import FlaskGroup
-from flask import current_app as app
-from flask import g as flaskg
 
 from ._utils19 import unquoteWikiname, split_body
 from ._logfile19 import LogFile
@@ -31,6 +29,7 @@ from .macros import MonthCalendar  # noqa
 from .macros import FullSearch  # noqa
 from .macros import PageList  # noqa
 
+from moin import current_app, flaskg, log
 from moin.app import create_app
 from moin.cli._util import drop_and_recreate_index
 from moin.constants.keys import *  # noqa
@@ -48,8 +47,6 @@ from moin.utils.mime import type_moin_document
 from moin.utils.iri import Iri
 from moin.utils.tree import moin_page, xlink
 from moin.wikiutil import ParentItemName, AllParentNames
-
-from moin import log
 
 logging = log.getLogger(__name__)
 
@@ -150,12 +147,12 @@ def add_missing_parents(missing_parents):
     """Add all missing parent items with a Moin item that only contains a comment."""
     for namespace, name in sorted(missing_parents):
         query = {NAME_EXACT: name, NAMESPACE: namespace}
-        item = app.storage.get_item(**query)
+        item = current_app.storage.get_item(**query)
         item.meta[COMMENT] = "created by import19"
         item.meta[CONTENTTYPE] = "text/x.moin.wiki;charset=utf-8"
         item.meta[ITEMTYPE] = ITEMTYPE_DEFAULT
         item.meta[REV_NUMBER] = 1
-        item.meta[LANGUAGE] = app.cfg.language_default
+        item.meta[LANGUAGE] = current_app.cfg.language_default
         data = b"## created by import19"
         item.store_revision(item.meta, BytesIO(data), overwrite=False)
         logging.debug(f"missing parent added for namespace: {namespace} name: {name}")
@@ -205,7 +202,7 @@ def ImportMoin19(data_dir=None, markup_out=None, namespace=None, procs=None, lim
     flaskg.add_lineno_attr = False
     flaskg.item_name2id = {}
     userid_old2new = {}
-    indexer = app.storage
+    indexer = current_app.storage
     backend = indexer.backend  # backend without indexing
     users_itemlist = set()
     global custom_namespaces
@@ -333,7 +330,7 @@ def ImportMoin19(data_dir=None, markup_out=None, namespace=None, procs=None, lim
     logging.info("PHASE5: Rebuilding the index ...")
     msg = ""
     try:
-        drop_and_recreate_index(app.storage, procs=procs, limitmb=limitmb, multisegment=True)
+        drop_and_recreate_index(current_app.storage, procs=procs, limitmb=limitmb, multisegment=True)
     except Exception:
         logging.exception("Index build failed. You can try to destroy, create and rebuild the index manually")
         msg = " with errors"
@@ -578,7 +575,7 @@ class PageRevision:
         meta[NAMESPACE] = target_namespace
         meta[ITEMTYPE] = ITEMTYPE_DEFAULT
         if LANGUAGE not in meta:
-            meta[LANGUAGE] = app.cfg.language_default
+            meta[LANGUAGE] = current_app.cfg.language_default
         if meta[NAME][0].endswith("Template"):
             if TAGS in meta:
                 meta[TAGS].append(TEMPLATE)
@@ -594,7 +591,7 @@ class PageRevision:
         for custom_namespace in custom_namespaces:
             if meta[NAME][0] == custom_namespace:
                 # cannot have itemname == namespace_name, so we rename. XXX may create an item with duplicate name
-                new_name = app.cfg.root_mapping.get(meta[NAME][0], app.cfg.default_root)
+                new_name = current_app.cfg.root_mapping.get(meta[NAME][0], current_app.cfg.default_root)
                 logging.warning(f"Converting {meta[NAME][0]} to namespace:homepage {custom_namespace}:{new_name}")
                 meta[NAMESPACE] = custom_namespace
                 meta[NAME] = [new_name]
@@ -764,7 +761,7 @@ class AttachmentRevision:
         logging.debug(f"Migrating attachment {meta[NAME]}")
         if acl is not None:
             meta[ACL] = acl
-        meta[CONTENTTYPE] = str(MimeType(filename=attach_name).content_type())
+        meta[CONTENTTYPE] = str(MimeType.from_filename(attach_name).content_type())
         f = open(attpath, "rb")
         size, hash_name, hash_digest = hash_hexdigest(f)
         f.seek(0)
@@ -777,7 +774,7 @@ class AttachmentRevision:
         meta[REV_NUMBER] = 1
         meta[ITEMTYPE] = ITEMTYPE_DEFAULT
         if LANGUAGE not in meta:
-            meta[LANGUAGE] = app.cfg.language_default
+            meta[LANGUAGE] = current_app.cfg.language_default
         for attr in (COMMENT, SUMMARY):
             meta[attr] = ""
         for attr in (EXTERNALLINKS, ITEMLINKS, ITEMTRANSCLUSIONS, NAME_OLD, TAGS):
@@ -789,7 +786,7 @@ class EditLog(LogFile):
     """Access the edit-log and return metadata as the new api wants it."""
 
     def __init__(self, filename, buffer_size=4096):
-        LogFile.__init__(self, filename, buffer_size)
+        super().__init__(filename, buffer_size)
         self._NUM_FIELDS = 9
 
     def parser(self, line):
@@ -981,6 +978,10 @@ class UserRevision:
             (interwiki, int(bookmark) // 1000000) for interwiki, bookmark in metadata.get(BOOKMARKS, {}).items()
         ]
 
+        old_css_url = metadata.get("css_url")
+        if old_css_url:
+            logging.warning(f"Deleted css_url {old_css_url} for user {metadata[NAME][0]} for security reasons.")
+
         # stuff we want to get rid of:
         kill = [
             "aliasname",  # renamed to display_name
@@ -1009,7 +1010,9 @@ class UserRevision:
             "last_saved",  # renamed to MTIME
             "email_subscribed_events",  # XXX no support yet
             "jabber_subscribed_events",  # XXX no support yet
+            "css_url",  # replaced by css_file for security reasons, needs manual migration
         ]
+
         for key in kill:
             if key in metadata:
                 del metadata[key]
@@ -1022,7 +1025,6 @@ class UserRevision:
             BOOKMARKS,
             ENC_PASSWORD,
             "language",
-            CSS_URL,
             EMAIL,
         ]  # XXX check subscribed_items, quicklinks
         for key in empty_kill:
@@ -1110,11 +1112,11 @@ def namespaces():
     """
     Return a list of custom namespaces defined in wikiconfig.
 
-    if create_simple_mapping is used, app.config.namespaces is not defined.
+    if create_simple_mapping is used, current_app.config.namespaces is not defined.
     """
     blacklist = ["default", "userprofiles", "users", ""]
     try:
-        custom_namespaces = [x.rstrip("/") for x in app.cfg.namespaces.keys() if x not in blacklist]
+        custom_namespaces = [x.rstrip("/") for x in current_app.cfg.namespaces.keys() if x not in blacklist]
         custom_namespaces.sort(key=len, reverse=True)
     except AttributeError:
         return []

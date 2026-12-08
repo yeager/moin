@@ -5,15 +5,7 @@
     "theme.css" files.
 
     Any theme may have a variables.css file that redefines the colors used within
-    div.moin-content. Because IE11 does not support CSS variables; CSS rules defined
-    here use redundant properties similar to:
-
-        color: #ff2727; color: var(--error);
-
-    The first color property defines a color IE11 and all other browsers recognize.
-    The second color property is ignored by IE11 but all other browsers will use the
-    CSS variable value.
-
+    div.moin-content.
     Themes may also override any of the rules defined here by adding rules to the theme.css file.
 */
 
@@ -71,7 +63,7 @@ div.important,
 div.note,
 div.tip,
 div.warning { color: var(--primary); border: var(--border-style);
-    margin: 10px 30px 10px 30px; min-height: 64px; padding: 8px; clear: both; }
+    margin: 10px 30px; min-height: 64px; padding: 8px; clear: both; }
 div.attention > ol,
 div.attention > ul,
 div.attention > p,
@@ -100,6 +92,7 @@ div.warning > ol,
 div.warning > ul,
 div.warning > p { margin-top: 8px; padding-left: 4em; }
 /* Admonition extension of Markdown parser */
+/* TODO: unify with "p.moin-title" (used by rST for admonition title and more) */
 .admonition-title {
     font-weight: bold;
     font-size: 1.1em;
@@ -123,6 +116,7 @@ div.warning > p { margin-top: 8px; padding-left: 4em; }
 .moin-interwiki:before { content: url("../img/icons/moin-inter.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
 .moin-action:before { content: url("../img/icons/moin-action.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
 .moin-mime-text:before { content: url("../img/icons/moin-text.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
+.moin-mime-webp:before,
 .moin-mime-image:before { content: url("../img/icons/moin-image.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
 .moin-mime-audio:before { content: url("../img/icons/moin-audio.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
 .moin-mime-video:before { content: url("../img/icons/moin-video.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
@@ -132,18 +126,19 @@ div.warning > p { margin-top: 8px; padding-left: 4em; }
 .moin-mime-drawing:before { content: url("../img/icons/moin-drawing.png"); margin: 0 .2em; vertical-align: middle; cursor: pointer; }
 /* end of mime type icons */
 
-/* start of userstyles - css clases that are defined for use in wiki markup: {{{#!wiki solid  */
+/* start of userstyles - CSS classes that are defined for use in wiki markup: {{{#!wiki solid  */
 .comment { color: var(--comment); background-color: var(--bg-comment); }
 .red { background-color: var(--bg-user-red); }
 .green { background-color: var(--bg-user-green); }
 .blue { background-color: var(--bg-user-blue); }
 .yellow { background-color: var(--bg-user-yellow); }
+.lightyellow { background-color: lightyellow; }
 .orange { background-color: var(--bg-user-orange); }
 .gray { background-color: var(--bg-user-gray); }
 .grey { background-color: var(--bg-user-gray); }
-.code { border: 1px solid var(--border-code); background-color: var(--bg-code);
-    padding: 7px 10px; clear: both; margin: .75em 0; white-space: pre-wrap; word-wrap: break-word; word-break: break-all; border-radius: 4px;
-    font-family: Menlo, Monaco, Consolas, "Courier New", monospace; }
+.lightgray { background-color: lightgray; }
+/* .code -- see "preformatted blocks and inline code" below */
+.code.wrap, pre.wrap, code.wrap { white-space: pre-wrap; overflow-wrap: break-word; word-break: break-all; }
 .solid { border: 2px solid var(--border-code); padding: 2px; clear: both; }
 .dashed { border: 2px dashed var(--border-code); padding: 2px; clear: both; }
 .dotted {  border: 2px dotted var(--border-code); padding: 2px; clear: both; }
@@ -162,6 +157,7 @@ div.warning > p { margin-top: 8px; padding-left: 4em; }
 .justify { text-align: justify; }
 .monospaced { font-family: monospace; }
 .resize { max-width: 100%; height: auto; }
+span.cite { font-style: italic; } /* emulate <cite> */
 /* end of userstyles */
 
 /* links */
@@ -180,17 +176,24 @@ a.moin-nonexistent object {  background: var(--bg-disabled);  border: 3px dashed
 /* end of links */
 
 /* misc highlighting */
-.moin-error:before { content: url("../img/icons/admon-warning.png"); float: left; height: 100%; padding: 0 1em; }
-.moin-error { color: var(--error); background-color: var(--bg-error);
+.moin-error:before { content: url("../img/icons/admon-warning.png"); float: left; height: 100%; padding: 0 .5em; }
+.moin-error:not(input) {
+    color: var(--error);
+    background-color: var(--bg-error);
     border: 1px solid var(--border);
-    margin: 10px 30px 10px 30px; min-height: 64px; padding: 8px 8px 8px 8px; clear: both; display: inline-block; }
+    border-radius: 4px;
+    margin-top: .5em;
+    min-height: 12px;
+    padding: 8px; clear: both; display: inline-block; }
 .moin-highlight { background-color: var(--bg-hilite); padding: 1px; }
 .moin-showhide { margin-left: 10px; }
 .moin-disabled { color: var(--disabled); }
 .moin-summary { margin-top: .5em; font-style: italic; }
 .moin-icon-macro { color: var(--error); }
-.moin-p { margin: 1em 0 1em 0; }  /* when we need a div styled like a p */
 /* end misc highlighting */
+
+/* a <div> styled like a <p> */
+.moin-p, .db-formalpara, .db-para { margin: 1em 0; } /* DocBook paragraphs may contain block elements */
 
 /* create item view */
 #moin-create-table {width: 95%; margin-left: auto; margin-right: auto; border:none; }
@@ -217,7 +220,7 @@ a.moin-nonexistent object {  background: var(--bg-disabled);  border: 3px dashed
 /* end of transclusion positioning */
 
 /* transclusion wrapper overlays */
-.moin-transclusion { max-width: 100%; }
+.moin-transclusion > * { max-width: 100%; }
 .moin-item-wrapper { position: relative; display: inline-block; }
 div.moin-item-wrapper { /* force bottom border of transcluded headings to extend across entire page */ width: 100%; }
 div.moin-item-wrapper,
@@ -262,6 +265,7 @@ a.moin-item-overlay-lr:hover { opacity: .8; background-color: var(--bg-trans-hov
 /* end diffs */
 
 /* search  */
+.moin-search-options-table { width: 100%; }
 #moin-searchform { margin: 2px 12px 0 0; padding: 0; font-size: .82em; float: right; text-align: right; width: 15em; }
 #moin-searchform div.moin-float-fix { display: inline; }
 #moin-search-submit { text-indent: -9000%; margin-left: -26px; width: 20px; height: 16px;
@@ -274,9 +278,6 @@ a.moin-item-overlay-lr:hover { opacity: .8; background-color: var(--bg-trans-hov
 #moin-long-searchform div { margin: 0; }
 #moin-long-searchform .moin-search-query { width: 90%; margin-left: 0; }
 .moin-search-option-bar { font-size: 1.25em; font-weight: bold; cursor: pointer;  color: var(--link); }
-.moin-searchopt-tab > th:nth-child(1),
-.moin-searchopt-tab > th:nth-child(2) { width: 20%; }
-.moin-searchopt-tab > th:nth-child(3) { width: 60%; }
 .moin-search-hit-info { display: inline; }
 .moin-search-hits { font-weight: bold; }
 .moin-search-results { font-size: .92em; }
@@ -294,9 +295,9 @@ a.moin-item-overlay-lr:hover { opacity: .8; background-color: var(--bg-trans-hov
 .moin-big { font-size: 1.17em; }
 .moin-bigger { font-size: 1.5em; }
 .moin-small { font-size: .83em; }
-.moin-tiny { font-size: .5em; vertical-align: middle; }
-.moin-inline-label { display: inline; }
-.moin-link-list li { padding: 2px 0 2px 0; }
+.moin-tiny { font-size: .5em; vertical-align: 0.3em; }
+.moin-inline-label { display: inline; padding-left: 1em;}
+.moin-link-list li { padding: 2px 0; }
 
 /* item ACL report */
 .moin-acl-report { width: 100%; border-collapse: collapse; display: table; }
@@ -323,22 +324,9 @@ a.moin-item-overlay-lr:hover { opacity: .8; background-color: var(--bg-trans-hov
 .tablesorter-header-inner { padding-left: 10px; cursor: pointer; }
 .sorter-false > .tablesorter-header-inner { padding-left: 0; }
 
-/* tickets */
-.moin-existing-tags { display: inline; }
-.moin-ticket-create-link,
-.moin-ticket-search { float: right; }
-#ticket-table-tip { color: var(--border); }
-#ticket-summary { width: 50%; }
-.moin-ticket-tags { border-bottom: none; clear: both; }
-.moin-ticketsearch-form { display: inline; }
-#moin-ticketsearch-query { background-image: url("../../../static/img/search.png"); background-repeat: no-repeat; background-position: 5px;
-    padding-left: 24px; width: 150px; margin-left: 7px; }
-.moin-ticket-tags { margin-top: 1em; display: none; }
-#ticket-list tr td:first-child a { font-family: monospace; }
-
 /* tags tab */
 ul.moin-tags { display: block; margin-left: 0; }
-ul.moin-tags > li { padding: 5px 0 5px 0; display: inline-block; text-align: center; width: 300px; }
+ul.moin-tags > li { padding: 5px 0; display: inline-block; text-align: center; width: 300px; }
 ul.moin-tags li.weight0 { font-size: 100%; }
 ul.moin-tags li.weight1 { font-size: 120%; }
 ul.moin-tags li.weight2 { font-size: 140%; }
@@ -351,11 +339,15 @@ ul.moin-tags li.weight8 { font-size: 260%; }
 ul.moin-tags li.weight9 { font-size: 280%; }
 
 /* footnotes */
-.moin-footnotes { border-top: 1px solid gray; border-top: 1px solid var(--border-footnotes); margin: 2em; }
-.moin-footnotes p { margin: 1em; }
-
+.moin-footnotes { border-top: 1px solid var(--border-footnotes); margin: 2em 0 0 0; }
+[role="doc-footnote"] { margin: 0.5em 1.5em }  /* also overrides the generic "aside" styling below */
+[role="doc-footnote"] > :first-child { display: inline-block; min-width: 1.2em;
+    text-align: right; margin: 0  0.3em 0 -1.5em; }  /* hanging indent */
+[role="doc-footnote"] > :first-child + * { display: inline-block; margin: 0; vertical-align: top; }
+[role="doc-noteref"] { margin-left: 0.25ex; }
+[role="doc-noteref"] + [role="doc-noteref"] { margin-left: 0.5ex; }
 /* moin default table styling */
-table { margin: 1% 0; }
+table { margin: .5em 0; }
 caption { border: 1px solid var(--border); border-bottom: 0;
     background-color: var(--bg-heading); font-size: 1.25em; font-weight: bold; }
 tr > th,
@@ -382,8 +374,13 @@ div.no-borders,
 .zebra tbody tr:nth-child(even),
 .zebra > tr:nth-child(odd) { background-color: var(--bg-zebra); }
 
+/* table width for users */
+.width-50 { width: 50%; }
+.width-90 { width: 90%; }
+.width-99 { width: 99%; }
+
 /* footers */
-#moin-footer { clear: both; margin: 0 0; width: 100%; }
+#moin-footer { clear: both; margin: 0; width: 100%; }
 #moin-wiki-license,
 #moin-version,
 #moin-timings { margin: 10px 20px; text-align: left; font-size: .7em; color: var(--muted); float: left; clear: left; }
@@ -415,12 +412,18 @@ blockquote { padding-left: 2em; font-size: .92em; }
 blockquote blockquote { font-size: 1em; }
 ul blockquote { padding-left: 0; font-size: 1em; }
 li > p { margin-top: 0; margin-bottom: 0; }
-.moin-rst-attribution { font-style: italic; }
-.moin-rst-attribution:before { content: "--"; }
+.rst-attribution { font-style: italic; }
+.rst-attribution:before { content: "—"; }
 
-/* reST line-blocks */
-.moin-line-block { margin-left: 2em; }
-.moin-line-blk:empty { min-height: 1em; }
+/* moinpage elements for rST line-blocks */
+.moin-line-block > .moin-line-block { margin-left: 2em; }
+.moin-line-block-line:empty { min-height: 1em; }
+
+/* rST topic and rST/DocBook sidebar */
+aside { margin-left: 2em; } /* content outside of the document's main text */
+aside.sidebar {
+    color: var(--primary); border: var(--border-style);
+    margin: 10px 30px; padding: 8px; }
 
 /* horizontal rules */
 hr { height: 1px; background-color: var(--border); border: 0; margin: .9em 0; }
@@ -453,6 +456,16 @@ h6 { border-bottom: 3px solid var(--border); }
 /* link = foc1; paragraph = f1dd; eject = fo52; */
 .moin-permalink:after { content: "\f0c1"; font-family: FontAwesome; }
 
+/* informal headings (rST rubric or title in admonition, sidebar, or topic) */
+.moin-title, .db-title { font-weight: bold; }
+/* run-in heading/title of a DocBook <formalpara> */
+.db-formalpara > .db-title { float: left; margin-right: 1ex; }
+/* subheadings */
+:has(+p.moin-subheading) { border-bottom: none; padding-bottom: 0; margin-bottom: .2em; }
+p.moin-subheading { font-weight: bold; font-size: .83em; margin-top: .2em; }
+h1 + p.moin-subheading { font-size: 1.5em; border-bottom: 5px solid var(--border); padding-bottom: 0.3em; }
+/* end of headings */
+
 /* buttons */
 
 a.moin-button:link,
@@ -460,20 +473,22 @@ a.moin-button:visited,
 a.moin-button:hover,
 a.moin-button:active { color: var(--primary); text-decoration: none; }
 .moin-button { background: var(--bg-button); border: 1px solid var(--border-button);
-    border-radius: 6px; cursor: pointer; font-size: 0.75em; font-weight: bold; padding: 4px 15px; margin: .3em; display: inline-block; }
+    border-radius: 6px; cursor: pointer; font-size: 0.75em; font-weight: bold; padding: 4px 15px; margin: .3em; }
 .moin-button.moin-button-disabled { background: var(--bg-disabled); }
 .moin-button:hover,
 .moin-button:focus { box-shadow: 2px 2px 1px var(--border-button-hover); outline: none; }
 .moin-button:active {background: var(--bg-button-active); color: var(--inverse); }
 /* was bg-color2 DDD */
-input.moin-button:disabled { color: var(--disabled); background: var(--bg-disabled); }
-input.moin-button:disabled:hover { box-shadow: none; }
+.moin-button:disabled { color: var(--disabled); background: var(--bg-disabled); }
+.moin-button:disabled:hover { box-shadow: none; }
 .moin-button-less { border: 0; background: inherit; color: var(--link); }
 
-/* pre */
-pre { border: 1px solid var(--border-code); background-color: var(--bg-code);
-    padding: 7px 10px; clear: both; margin: .75em 0; white-space: pre-wrap; word-wrap: break-word; word-break: break-all; border-radius: 4px;
+/* preformatted blocks and inline code */
+.code, pre, code { background-color: var(--bg-code);
     font-family: Menlo, Monaco, Consolas, "Courier New", monospace; }
+div.code, pre { clear: both; padding: 7px 10px; margin: .75em 0;
+    border: 1px solid var(--border-code); border-radius: 4px; }
+span.code, code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* table of contents (div.toc is for markdown parser) */
 div.moin-table-of-contents,
@@ -484,10 +499,10 @@ div.toc { border: 1px solid var(--border); color: var(--primary);
 div.moin-table-of-contents ol,
 div.toc ul { margin: 0; padding: 0 0 0 .92em; }
 div.moin-table-of-contents li,
-div.toc li { margin: .12em 0 0 0; padding: 0; list-style: none; }
+div.toc li { margin: .12em 0 0; padding: 0; list-style: none; }
 div.moin-table-of-contents-heading { font-weight: bold; padding: 0; margin: 0 0 .5em 1em; letter-spacing: .075em; }
 
-/* docbook captions for video and audio */
+/* DocBook captions for video and audio */
 div.db-mediaobject > span,
 div.db-mediaobject > span > span.moin-item-wrapper,
 div.db-mediaobject > span > span.db.caption { display: block; text-align: center; }
@@ -503,32 +518,30 @@ span.db-inlinemediaobject span.db-caption { display: none; } /* inline captions 
 .moin-index-menu li { display: inline-block; }
 .moin-select-allitem { display: inline-block; cursor: default; text-align: left; }
 .moin-download-link { display: none; }
-.moin-contenttype-selection { margin: .5em 0; display: none; }
-.moin-contenttype-selection div { cursor: pointer; margin: 0 0 .5em 0; padding: .5em 1.2em .5em .5em; height: 1em; text-align: center; }
 
-.moin-contenttype-selection form { z-index: 2;  background: var(--bg-primary);
-    border: 3px solid var(--border); padding: .2em; border-radius: 7px; }
+.moin-contenttype-selection { background: var(--bg-primary); border: 3px solid var(--border); border-radius: 7px; padding: 1em; }
+.moin-contenttype-selection div { padding: 0 0 .5em 0; height: 1em; text-align: center; }
+.moin-contenttype-selection form { z-index: 2; padding: .2em; }
 .moin-contenttype-selection ul li { list-style-type: none; }
-.moin-contenttype-selection ul li label { display: inline; vertical-align: middle; font-size: 1.25em; }
+.moin-contenttype-selection ul li label { display: inline; vertical-align: middle; font-size: 1em; }
 .moin-contenttype-selection ul li .helper-text { margin-left: 1em; font-size: .85em; color: var(--muted); }
 .moin-contenttype-selection form input[type="submit"] { font-size: .9em; }
-.moin-filter-toggle { margin: .5em 2em; font-size: 90%; }
+.moin-filter-toggle { margin: .5em 2em; }
 .moin-index-path { margin-left: .5em; margin-top: 2em; font-size: 1.33em; }
 .moin-path-separator { font-size: 120%; color: var(--primary); }
 .moin-index-separator { clear: both; border-top: 3px solid var(--border);
     width: 99%; margin-left: .5%; margin-bottom: 1.5em; display: none; }
 
-.moin-namespace-selection { background: var(--bg-primary); border-radius: 7px;
-    border: 3px solid var(--border); padding: .2em; display: none; }
+.moin-namespace-selection { background: var(--bg-primary); border: 3px solid var(--border); border-radius: 7px; padding: .2em 1em; }
 .moin-namespace-selection ul li { list-style-type: none; font-size: 1.25em; }
+
+.moin-newitem-selection { background: var(--bg-primary); border: 3px solid var(--border); border-radius: 7px; padding: 1em; }
 .moin-newitem-toggle,
 .moin-ns-toggle,
 .moin-ct-toggle { color: var(--primary); }
 #moin-newitem { width: 50%; }
 .moin-new-item { margin-left: 1em; }
-.moin-newitem-selection { background: var(--bg-primary); border-radius: 7px;
-    border: 3px solid var(--border); padding: .2em; display: none; }
-#moin-initials { width: 90%; margin: 1em auto 1em auto; text-align: center; }
+#moin-initials { width: 90%; margin: 1em auto; text-align: center; }
 #moin-initials a { display: inline-block; margin: 2px 1px; padding: 4px 5px; }
 #moin-initials a.selected { background: var(--bg-inverse); border-radius: 5px;
     color: var(--inverse); text-decoration: none; }
@@ -539,7 +552,7 @@ span.db-inlinemediaobject span.db-caption { display: none; } /* inline captions 
 p.moin-selected-groups { font-size: 1.25em; font-weight: bold; }
 li.moin-selected-groups { font-size: 1em; font-weight: bold; }
 
-#popup { padding: 0; width: 80%; position: absolute; top: 10em; left: 10%; display: none; z-index: 10;
+#popup { padding: 0; width: 80%; position: absolute; top: 10em; left: 10%; z-index: 10;
     border: 3px solid var(--border-popup); }
 .popup-header { background: var(--bg-popup-header); color: var(--inverse);
     font-size: 1.25em; padding: 10px; margin: 0; font-weight: bold; }
@@ -559,7 +572,6 @@ li.moin-selected-groups { font-size: 1em; font-weight: bold; }
    background-position: right bottom; transition:all 1s ease; padding: 1em; }
 .jfu-file.jfu-failed { background: linear-gradient(to right, var(--jfu-failed) 100%, transparent 100%); }
 .jfu-bar { margin-top: 1em; font-weight: bold; background: var(--jfu-progress); width: 0%; }
-#jfu-fileupload { margin-left: 1em; }
 
 /* Forms - User Settings, rename, delete, destroy, register, diff... */
 
@@ -579,8 +591,8 @@ li.moin-selected-groups { font-size: 1em; font-weight: bold; }
 .moin-settings-head a { color: var(--primary); text-decoration: none; }
 .moin-subitem-list { font-size: 1.25em; color: var(--alert); }
 
-.moin-form dd { float: left; width: 70%; margin: .3em 0 .3em 0; }
-.moin-form dd input { width: 75%; }
+.moin-form dd { float: left; width: 70%; margin: .3em 0; }
+.moin-form dd input:not([type="checkbox"], [type="radio"]) { width: 75%; }
 .moin-form dd select { width: 76%; }
 .moin-form dt { clear: both; float: left; width: 25%; text-align: right; margin-top: .3em; padding-right: 1em; }
 .moin-form dt label.required:after { content: '*'; color: var(--primary); }
@@ -601,6 +613,8 @@ li.moin-selected-groups { font-size: 1em; font-weight: bold; }
 
 .moin-form .submit-buttons{ display: flex; column-gap: 8pt; justify-content: end;
     margin: 8pt 0; }
+
+.moin-form input.moin-error { color: var(--error) }
 
 #options dd { width: 10%; }
 #options dt { width: 60%; max-width: 40em; }
@@ -662,10 +676,9 @@ li.moin-selected-groups { font-size: 1em; font-weight: bold; }
 .moin-wikiconfighelp i.fa:hover { cursor: pointer; }
 .moin-wikiconfighelp table { width: 100%; }
 
-/* reST figures */
+/* figures */
 
-.moin-figure { text-align: center; }
-figcaption { font-weight: bold; }
+figure { text-align: center; }
 
 /* moin-flash */
 .moin-flash { background-color: var(--bg-message); border: 1px solid var(--alert);
@@ -690,14 +703,27 @@ figcaption { font-weight: bold; }
 .moin-autosize { min-height: 10em; }
 .moin-edit-help { float: right; }
 .moin-edit-help a { text-decoration: revert; color: var(--primary); }
-/* ckeditor hides textarea, this prevents editor help link overlaying ckeditor controls */
-#cke_f_content_form_data_text { clear: both; }
+/* prevent editor help text being overlapped by editor controls */
+.ck.ck-editor, #f_content_form_data_text { clear: both; }
+
+/* edit lock hint used in the modify template */
+#moin-edit-lock-timeout-hint {
+  background-color: var(--alert);
+  border: 2px solid var(--inverse);
+  border-radius: 10px;
+  color: var(--inverse);
+  padding: 8px 16px 8px 8px;
+  position: fixed;
+  top: 12px;
+  right: -6px;
+  z-index: 1090;
+}
 
 /* revision navigation on show, highlight, and meta views */
 .moin-revert { text-align: center; }
 .moin-rev-navigation-current { font-size: 1.25em; font-weight: bold; }
 .moin-rev-navigation-older,
-.moin-rev-navigation-newer {padding: 0 20px 0 20px; }
+.moin-rev-navigation-newer {padding: 0 20px; }
 ul#moin-rev-navigation li { display: inline; }
 ul#moin-rev-navigation { text-align: center; background-color: var(--bg-zebra); }
 @media (max-width: 1500px) {
@@ -706,12 +732,12 @@ ul#moin-rev-navigation { text-align: center; background-color: var(--bg-zebra); 
 
 /* reST field lists and option lists*/
 
-.moin-rst-optionlist,
-.moin-rst-fieldlist { margin-left: 2em; }
-.moin-rst-optionlist td,
-.moin-rst-fieldlist td { border-width: 0; }
-.moin-rst-optionlist td:first-child,
-.moin-rst-fieldlist td:first-child { font-weight: bold; }
+.rst-optionlist,
+.rst-fieldlist { margin-left: 2em; }
+.rst-optionlist td,
+.rst-fieldlist td { border-width: 0; vertical-align: top; }
+.rst-optionlist td:first-child,
+.rst-fieldlist td:first-child { font-weight: bold; }
 
 /* MonthCalendar macro */
 
@@ -720,8 +746,8 @@ ul#moin-rev-navigation { text-align: center; background-color: var(--bg-zebra); 
 .calendar th,
 .calendar thead,
 .calendar tr { padding: 0; border: 3px solid var(--border-cal); text-align: center; }
-.calendar caption { padding: .5em 0 .3em 0; color: var(--cal-text); font-size: 1.1em; font-weight: bold; border: 3px solid var(--border-cal); }
-.calendar td { width: 14%; padding: .5em .2em .3em .2em; text-align: center; border: inherit; }
+.calendar caption { padding: .5em 0 .3em; color: var(--cal-text); font-size: 1.1em; font-weight: bold; border: 3px solid var(--border-cal); }
+.calendar td { width: 14%; padding: .5em .2em .3em; text-align: center; border: inherit; }
 
 table.calendar { table-layout: fixed; }
 .cal-header   { background-color: var(--bg-cal-header); }

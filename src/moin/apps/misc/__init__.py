@@ -7,8 +7,6 @@ MoinMoin - Miscellaneous views package
 This package contains miscellaneous views that do not fit into another category.
 """
 
+from .views import misc
 
-from flask import Blueprint
-
-misc = Blueprint("misc", __name__, template_folder="templates")
-import moin.apps.misc.views  # noqa
+__all__ = ["misc"]

@@ -6,16 +6,16 @@
 MoinMoin - tests for moin.macros.Date.
 """
 
+import pytest
 import time
 
-import pytest
-from flask import g as flaskg
-
+from moin import flaskg
 from moin.macros.Date import MacroDateTimeBase, Macro
 from moin.utils import utcfromtimestamp
 from moin.utils.show_time import format_date_time, format_date
 
 
+@pytest.mark.usefixtures("_req_ctx")
 class TestMacroDateTimeBase:
     def test_parse_time(self):
         MacroDateTimeBase_obj = MacroDateTimeBase()
@@ -30,17 +30,15 @@ class TestMacroDateTimeBase:
 
         flaskg.user.valid = True  # show_time creates ISO 8601 dates if user is not logged in
         result = format_date_time(utcfromtimestamp(ts))
-        expected = [
-            "Aug 7, 2023, 5:38:11\u202fAM",
-            "Aug 7, 2023, 5:38:11 AM",
-        ]  # TODO: The second entry can be removed later
-        assert result in expected
+        expected = "Aug 7, 2023, 5:38:11\u202fAM"
+        assert result == expected
 
         with pytest.raises(ValueError):
             # Dates beyond the next 10,000 years can't be predicted.
             MacroDateTimeBase_obj.parse_time("12011-08-07T11:11:11")
 
 
+@pytest.mark.usefixtures("_req_ctx")
 class TestMacro:
     def test_macro(self):
         flaskg.user.valid = True  # show_time creates ISO 8601 dates if user is not logged in

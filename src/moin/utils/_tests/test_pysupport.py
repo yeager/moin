@@ -6,16 +6,13 @@
 MoinMoin - tests for moin.utils.pysupport.
 """
 
-
 import os
 import errno
 
 import pytest
 
-from flask import current_app as app
-
-from moin.utils import pysupport, crypto
-from moin.utils import plugins
+from moin import current_app
+from moin.utils import crypto, plugins, pysupport
 
 
 class TestImportNameFromMoin:
@@ -24,15 +21,15 @@ class TestImportNameFromMoin:
     We do not test files here, assuming that the moin package is not broken.
     """
 
-    def testNonExistingModule(self):
+    def test_non_existing_module(self):
         """pysupport: import nonexistent module raises ImportError"""
         pytest.raises(ImportError, pysupport.importName, "moin.utils.nonexistent", "importName")
 
-    def testNonExistingAttribute(self):
+    def test_non_existing_attribute(self):
         """pysupport: import nonexistent attribute raises AttributeError"""
         pytest.raises(AttributeError, pysupport.importName, "moin.utils.pysupport", "nonexistent")
 
-    def testExisting(self):
+    def test_existing(self):
         """pysupport: import name from existing module"""
         from moin.utils.pysupport import importName
 
@@ -40,15 +37,16 @@ class TestImportNameFromMoin:
         assert importName is t
 
 
+@pytest.mark.usefixtures("_app_ctx", "custom_setup")
 class TestImportNameFromPlugin:
     """Base class for import plugin tests"""
 
     name = "Parser"
 
-    @pytest.fixture(autouse=True)
+    @pytest.fixture
     def custom_setup(self):
         """Check for valid plugin package"""
-        self.pluginDirectory = os.path.join(app.cfg.data_dir, "plugin", "parser")
+        self.pluginDirectory = os.path.join(current_app.cfg.data_dir, "plugin", "parser")
         self.checkPackage(self.pluginDirectory)
 
     def checkPackage(self, path):
@@ -67,11 +65,13 @@ class TestImportNonExisting(TestImportNameFromPlugin):
 
     plugin = "NonExistingWikiPlugin"
 
-    def testNonExisting(self):
+    def test_non_existing(self):
         """pysupport: import nonexistent wiki plugin fails"""
         if self.pluginExists():
             pytest.skip(f"plugin exists: {self.plugin}")
-        pytest.raises(plugins.PluginMissingError, plugins.importWikiPlugin, app.cfg, "parser", self.plugin, "Parser")
+        pytest.raises(
+            plugins.PluginMissingError, plugins.importWikiPlugin, current_app.cfg, "parser", self.plugin, "Parser"
+        )
 
 
 class TestImportExisting(TestImportNameFromPlugin):
@@ -79,7 +79,8 @@ class TestImportExisting(TestImportNameFromPlugin):
     plugin = "AutoCreatedMoinMoinTestPlugin"
     shouldDeleteTestPlugin = True
 
-    def testExisting(self):
+    @pytest.mark.usefixtures("_app_ctx")
+    def test_existing(self):
         """pysupport: import existing wiki plugin
 
         Tests whether a module can be imported from an arbitrary path,
@@ -90,8 +91,8 @@ class TestImportExisting(TestImportNameFromPlugin):
         try:
             self.createTestPlugin()
             # clear the plugin cache...
-            app.cfg._site_plugin_lists = {}
-            parser = plugins.importWikiPlugin(app.cfg, "parser", self.plugin, "Parser")
+            current_app.cfg._site_plugin_lists = {}
+            parser = plugins.importWikiPlugin(current_app.cfg, "parser", self.plugin, "Parser")
             assert getattr(parser, "__name__", None) == "Parser"
             assert parser.key == self.key
         finally:
@@ -110,9 +111,7 @@ import sys, os
 
 class Parser:
     key = '{}'
-""".format(
-            self.key
-        )
+""".format(self.key)
         try:
             open(self.pluginFilePath(".py"), "w").write(data)
         except Exception as err:

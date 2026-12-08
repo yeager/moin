@@ -9,29 +9,26 @@
 # License: GNU GPL v2 (or any later version), see LICENSE.txt for details.
 
 """
-    MoinMoin - Wiki Utility Functions
+MoinMoin - Wiki Utility Functions
 """
 
 from __future__ import annotations
 
+from typing import NamedTuple, TYPE_CHECKING
+
 import os
 import urllib
 
-from flask import current_app as app
+from werkzeug.exceptions import NotFound
 from werkzeug.routing.exceptions import NoMatch, RoutingException
 
-from moin.constants.contenttypes import CHARSET
-from moin.constants.misc import URI_SCHEMES, CLEAN_INPUT_TRANSLATION_MAP, ITEM_INVALID_CHARS_REGEX
-from moin.constants.contenttypes import DRAWING_EXTENSIONS
-
+from moin import current_app, log
+from moin.constants.misc import URI_SCHEMES
 from moin.utils.mimetype import MimeType
-
-from moin import log
-
-from typing import NamedTuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from werkzeug.routing.map import MapAdapter
+    from moin.app import MoinApp
 
 logging = log.getLogger(__name__)
 
@@ -41,75 +38,6 @@ PARENT_PREFIX = "../"
 PARENT_PREFIX_LEN = len(PARENT_PREFIX)
 CHILD_PREFIX = "/"
 CHILD_PREFIX_LEN = len(CHILD_PREFIX)
-
-
-#############################################################################
-# Data validation / cleanup
-#############################################################################
-
-
-# TODO: use similar code in a flatland validator
-def clean_input(text, max_len=201):
-    """Clean input:
-    replace CR, LF, TAB by whitespace
-    delete control chars
-
-    :param text: Unicode text to clean (if we get str, we decode it)
-    :rtype: Unicode
-    :returns: cleaned text
-    """
-    # we only have input fields with max 200 chars, but spammers send us more
-    length = len(text)
-    if length == 0 or length > max_len:
-        return ""
-    else:
-        if isinstance(text, bytes):
-            # the translate() below can ONLY process unicode, thus, if we get
-            # bytes, we try to decode it using the usual coding:
-            text = text.decode(CHARSET)
-        return text.translate(CLEAN_INPUT_TRANSLATION_MAP)
-
-
-# TODO: use similar code in a flatland validator
-def normalize_pagename(name, cfg):
-    """Normalize page name
-
-    Prevent creating page names with invisible characters or funny
-    whitespace that might confuse the users or abuse the wiki, or
-    just does not make sense.
-
-    Restrict group pages further, so they can be used inside ACL lines.
-
-    :param name: page name, Unicode
-    :rtype: Unicode
-    :returns: decoded and sanitized page name
-    """
-    # Strip invalid characters
-    name = ITEM_INVALID_CHARS_REGEX.sub("", name)
-
-    # Split to pages and normalize each one
-    pages = name.split("/")
-    normalized = []
-    for page in pages:
-        # Ignore empty or whitespace only pages
-        if not page or page.isspace():
-            continue
-
-        # Clean up group pages.
-        # Strip non-alphanumeric characters, keep whitespace
-        if isGroupItem(page):
-            page = "".join([c for c in page if c.isalnum() or c.isspace()])
-
-        # Normalize whitespace. Each name can contain multiple
-        # words separated by a single space. split() handles all
-        # 30 Unicode spaces (isspace() == True)
-        page = " ".join(page.split())
-
-        normalized.append(page)
-
-    # Assemble components into full page name
-    name = "/".join(normalized)
-    return name
 
 
 #############################################################################
@@ -124,7 +52,7 @@ def isGroupItem(itemname):
     :rtype: bool
     :returns: True if item is a group item
     """
-    return app.cfg.cache.item_group_regexact.search(itemname) is not None
+    return current_app.cfg.cache.item_group_regexact.search(itemname) is not None
 
 
 def AbsItemName(context: str, itemname: str) -> str:
@@ -235,7 +163,7 @@ class WikiLinkAnalyzer:
 
     __slots__ = "map_adapter"
 
-    def __init__(self, app):
+    def __init__(self, app: MoinApp):
         self.map_adapter: MapAdapter = app.url_map.bind("127.0.0.1")  # address is irrelevant
 
     def __call__(self, link: str) -> WikiLinkInfo:
@@ -244,7 +172,7 @@ class WikiLinkAnalyzer:
         try:
             # find moin rule matching link and the corresponding variable mappings
             rule, vars = self.map_adapter.match(link, return_rule=True)
-        except (NoMatch, RoutingException):
+        except (NoMatch, NotFound, RoutingException):
             return WikiLinkInfo(False)
         item_name = vars.get("item_name", None)
         if item_name and item_name.startswith("+"):
@@ -259,15 +187,6 @@ class WikiLinkAnalyzer:
 #############################################################################
 
 
-def drawing2fname(drawing):
-    _, ext = os.path.splitext(drawing)
-    # note: do not just check for empty extension or stuff like drawing:foo.bar
-    # will fail, instead of being expanded to foo.bar.svgdraw
-    if ext not in DRAWING_EXTENSIONS:
-        drawing += ".svgdraw"
-    return drawing
-
-
 def getUnicodeIndexGroup(name):
     """
     Return a group letter for `name`, which must be a unicode string.
@@ -278,7 +197,7 @@ def getUnicodeIndexGroup(name):
     :returns: group letter or None
     """
     c = name[0]
-    if "\uAC00" <= c <= "\uD7AF":  # Hangul Syllables
+    if "\uac00" <= c <= "\ud7af":  # Hangul Syllables
         return chr(0xAC00 + (int(ord(c) - 0xAC00) / 588) * 588)
     else:
         return c.upper()  # we put lower and upper case words into the same index group
@@ -321,50 +240,6 @@ def anchor_name_from_text(text):
     return res
 
 
-def split_anchor(pagename):
-    """
-    Split a pagename that (optionally) has an anchor into the real pagename
-    and the anchor part. If there is no anchor, it returns an empty string
-    for the anchor.
-
-    Note: if pagename contains a # (as part of the pagename, not as anchor),
-          you can use a trick to make it work nevertheless: just append a
-          # at the end:
-          "C##" returns ("C#", "")
-          "Problem #1#" returns ("Problem #1", "")
-
-    TODO: We shouldn't deal with composite pagename#anchor strings, but keep
-          it separate.
-          Current approach: [[pagename#anchor|label|attr=val,&qarg=qval]]
-          Future approach:  [[pagename|label|attr=val,&qarg=qval,#anchor]]
-          The future approach will avoid problems when there is a # in the
-          pagename part (and no anchor). Also, we need to append #anchor
-          at the END of the generated URL (AFTER the query string).
-    """
-    parts = pagename.rsplit("#", 1)
-    if len(parts) == 2:
-        return parts
-    else:
-        return pagename, ""
-
-
-def get_hostname(addr):
-    """
-    Looks up the DNS hostname for some IP address.
-
-    :param addr: IP address to look up (str)
-    :returns: host dns name (unicode) or
-              None (if lookup is disallowed or failed)
-    """
-    if app.cfg.log_reverse_dns_lookups:
-        import socket
-
-        try:
-            return str(socket.gethostbyaddr(addr)[0], CHARSET)
-        except (OSError, UnicodeError):
-            pass
-
-
 def file_headers(filename=None, content_type=None, content_length=None):
     """
     Compute http headers for sending a file
@@ -376,7 +251,7 @@ def file_headers(filename=None, content_type=None, content_length=None):
     if filename:
         # make sure we just have a simple filename (without path)
         filename = os.path.basename(filename)
-        mt = MimeType(filename=filename)
+        mt = MimeType.from_filename(filename)
     else:
         mt = None
 
@@ -386,7 +261,7 @@ def file_headers(filename=None, content_type=None, content_length=None):
         else:
             content_type = "application/octet-stream"
     else:
-        mt = MimeType(mimestr=content_type)
+        mt = MimeType(content_type)
 
     headers = [("Content-Type", content_type)]
     if content_length is not None:

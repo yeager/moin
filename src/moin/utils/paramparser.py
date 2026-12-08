@@ -18,13 +18,13 @@ class BracketError(Exception):
 class BracketUnexpectedCloseError(BracketError):
     def __init__(self, bracket):
         self.bracket = bracket
-        BracketError.__init__(self, f"Unexpected closing bracket {bracket}")
+        super().__init__(f"Unexpected closing bracket {bracket}")
 
 
 class BracketMissingCloseError(BracketError):
     def __init__(self, bracket):
         self.bracket = bracket
-        BracketError.__init__(self, f"Missing closing bracket {bracket}")
+        super().__init__(f"Missing closing bracket {bracket}")
 
 
 class ParserPrefix:
@@ -204,7 +204,7 @@ def parse_quoted_separated_ext(
                     cur.append(None)
             noquote = False
         elif not quoted and not seplimit_reached and char in separators:
-            (cur, noquote, separator_count, seplimit_reached, nextitemsep) = additem(
+            cur, noquote, separator_count, seplimit_reached, nextitemsep = additem(
                 result, cur, separator_count, nextitemsep
             )
         elif not quoted and not noquote and char in quotes:
@@ -220,7 +220,7 @@ def parse_quoted_separated_ext(
         elif not quoted and char in opening:
             while len(cur) and cur[-1] is None:
                 del cur[-1]
-            (cur, noquote, separator_count, seplimit_reached, nextitemsep) = additem(
+            cur, noquote, separator_count, seplimit_reached, nextitemsep = additem(
                 result, cur, separator_count, nextitemsep
             )
             bracketstack.append((matchingbracket[char], result))
@@ -228,7 +228,7 @@ def parse_quoted_separated_ext(
         elif not quoted and char in closing:
             while len(cur) and cur[-1] is None:
                 del cur[-1]
-            (cur, noquote, separator_count, seplimit_reached, nextitemsep) = additem(
+            cur, noquote, separator_count, seplimit_reached, nextitemsep = additem(
                 result, cur, separator_count, nextitemsep
             )
             cur = []
@@ -527,7 +527,7 @@ class UnitArgument(IEFArgument):
         Initialise a UnitArgument giving the default,
         argument type and the permitted units.
         """
-        IEFArgument.__init__(self)
+        super().__init__()
         self._units = list(units)
         self._units.sort(key=cmp_to_key(lambda x, y: len(y) - len(x)))
         self._type = argtype

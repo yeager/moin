@@ -10,17 +10,23 @@ Convert an internal document tree into reStructuredText markup.
 This converter is based on ReStructuredText (2006-09-22).
 """
 
+from __future__ import annotations
+
+from typing import Any, Final, TYPE_CHECKING
+
 import re
 
 from emeraldtree import ElementTree as ET
 
-from . import ElementException
+from . import default_registry, ElementException
 
+from moin.converters.base import ConverterBase
 from moin.utils.mime import Type, type_moin_document
-from moin.utils.tree import html, moin_page, xlink, xinclude
+from moin.utils.tree import html, moin_page, xlink, xinclude, xml
 from moin.utils.iri import Iri
 
-from . import default_registry
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 
 class Cell:
@@ -213,18 +219,19 @@ class ReST:
     # moin2 reST standard headings, uses = above and below h1, = below h2, - below h3... + below h6
     # these heading styles are used in all .rst files under /docs/
     # does not agree with: http://documentation-style-guide-sphinx.readthedocs.io/en/latest/style-guide.html#headings
+    # Exception: use ^ above for the document subtitle.
     h_top = " =     "
-    h_bottom = " ==-*:+"
+    h_bottom = "^==-*:+"
 
     a_separator = "|"
     verbatim = "::"
-    monospace = "``"
+    literal = "``"
     strong = "**"
     emphasis = "*"
     p = "\n"
     linebreak = "\n\n"
     separator = "----"
-    list_type = {
+    list_type: Final = {
         ("definition", None): "",
         ("ordered", None): "1.",
         ("ordered", "lower-alpha"): "a.",
@@ -236,14 +243,14 @@ class ReST:
     }
 
 
-class Converter:
+class Converter(ConverterBase):
     """
     Converter application/x.moin.document -> text/x.moin.rst
     """
 
-    namespaces = {moin_page.namespace: "moinpage", xinclude: "xinclude"}
+    namespaces: Final = {moin_page: "moinpage", xinclude: "xinclude", xml: "xml"}
 
-    supported_tag = {
+    supported_tag: Final = {
         "moinpage": (
             "a",
             "blockcode",
@@ -272,10 +279,12 @@ class Converter:
     }
 
     @classmethod
-    def factory(cls, input, output, **kw):
-        return cls()
+    def factory(cls, input: Type, output: Type, **kwargs: Any) -> Self:
+        return cls(**kwargs)
 
-    def __init__(self):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
         # TODO: create class containing all table attributes
         self.table_tableclass = ""
         self.table_tablestyle = ""
@@ -295,7 +304,7 @@ class Converter:
         # status added because of
         #  differences in interpretation of <p> in different places
 
-    def __call__(self, root):
+    def __call__(self, root: Any) -> Any:
         self.status = ["text"]
         self.last_closed = None
         self.list_item_label = []
@@ -308,7 +317,7 @@ class Converter:
         self.delete_newlines = False
         self.line_block_indent = -4
         ret = self.open(root)
-        notes = "\n\n".join(".. [#] {}".format(note.replace("\n", "\n  ")) for note in self.footnotes)
+        notes = "\n\n".join(self.footnotes)
         if notes:
             return ret + self.define_references() + f"\n\n{notes}\n\n"
 
@@ -421,7 +430,7 @@ class Converter:
         )
 
     def open_moinpage_code(self, elem):
-        ret = "{}{}{}".format(ReST.monospace, "".join(elem.itertext()), ReST.monospace)
+        ret = "{}{}{}".format(ReST.literal, "".join(elem.itertext()), ReST.literal)
         return ret
 
     def open_moinpage_div(self, elem):
@@ -439,7 +448,7 @@ class Converter:
                 comment = comment.replace("\n", "\n ")
                 return f"\n..\n {comment}\n"
         # in case div has another use
-        return self.open_children(elem)
+        return self.open_children(elem)  # TODO: handle sidebar, topic,
 
     def open_moinpage_figure(self, elem):
         """
@@ -466,13 +475,13 @@ class Converter:
         return f"{ReST.emphasis}{childrens_output}{ReST.emphasis}"
 
     def open_moinpage_h(self, elem):
-        level = elem.get(moin_page.outline_level, 1)
+        level = elem.get(moin_page.outline_level, 0)
         text = "".join(elem.itertext())
         try:
             level = int(level)
         except ValueError:
             raise ElementException("page:outline-level needs to be an integer")
-        if level < 1:
+        if level < 0:
             level = 1
         elif level > 6:
             level = 6
@@ -508,7 +517,7 @@ class Converter:
             ret[0] = ret[0].replace("image", "include")
         return "\n".join(ret) + "\n"
 
-    def open_moinpage_line_blk(self, elem):
+    def open_moinpage_line_block_line(self, elem):
         out = self.open_children(elem)
         if out.startswith("\n"):
             out = out[1:]
@@ -573,13 +582,23 @@ class Converter:
         return ret
 
     def open_moinpage_note(self, elem):
-        class_ = elem.get(moin_page.note_class, "")
-        if class_:
+        if len(elem) == 0:
+            # Moin uses an empty <note> as placeholder for a "footnotes" list;
+            # the rST ``.. footnotes::`` directive is not yet implemented
+            return ""
+        note_class = elem.get(moin_page.note_class, "")
+        ID = elem.get(xml.id, "")
+        if note_class == "footnote":  # as of 2026/05, all notes are footnotes
             self.status.append("list")
-            if class_ == "footnote":
-                self.footnotes.append(self.open_children(elem))
+            content = self.open_children(elem).strip()
+            self.footnotes.append(f".. [#{ID}] " + content.replace("\n", "\n  "))
             self.status.pop()
-        return " [#]_ "
+        return f" [#{ID}]_ "
+
+    def open_moinpage_noteref(self, elem):
+        # <noteref xlink:href='#fn' /> --> [#fn]_
+        href = elem.get(xlink.href, None)
+        return f" [{href}]_ "
 
     def open_moinpage_object(self, elem):
         # TODO: object parameters support
@@ -605,16 +624,29 @@ class Converter:
         return ret
 
     def open_moinpage_p(self, elem):
+        classes = elem.get(html.class_, "").split()
+        if "moin-subheading" in classes:
+            # Docutils <subtitle>
+            # TODO: find out whether the parent is <page>.
+            return self.open_moinpage_h(elem)
+
+        target_id = elem.get(xml.id)
+        anchor = ""
+        # Add paragraph IDs as explicit rST targets
+        if target_id:
+            self.headings.append(target_id)
+            anchor = f".. _{target_id}:\n\n"
+
         ret = ""
         if self.status[-1] == "text":
             self.status.append("p")
             set = self.define_references()
             if self.last_closed == "text":
-                ret = ReST.p * 2 + self.open_children(elem) + ReST.p + set
+                ret = ReST.p * 2 + anchor + self.open_children(elem) + ReST.p + set
             elif self.last_closed:
-                ret = ReST.p + self.open_children(elem) + ReST.p + set
+                ret = ReST.p + anchor + self.open_children(elem) + ReST.p + set
             else:
-                ret = self.open_children(elem) + ReST.p + set
+                ret = anchor + self.open_children(elem) + ReST.p + set
         elif self.status[-1] == "table":
             self.status.append("p")
             if (
@@ -627,15 +659,15 @@ class Converter:
                 and self.last_closed != "line_break"
             ):
                 # and self.last_closed != 'p':
-                ret = ReST.linebreak + self.open_children(elem)
+                ret = ReST.linebreak + anchor + self.open_children(elem)
             elif self.last_closed == "p" or self.last_closed == "line_break":
-                ret = self.open_children(elem)
+                ret = anchor + self.open_children(elem)
             else:
-                ret = self.open_children(elem)
+                ret = anchor + self.open_children(elem)
         elif self.status[-1] == "list":
             self.status.append("p")
             if self.last_closed and self.last_closed == "list_item_label":
-                ret = self.open_children(elem)
+                ret = anchor + self.open_children(elem)
             elif (
                 self.last_closed
                 and self.last_closed != "list_item"
@@ -646,6 +678,7 @@ class Converter:
                 ret = (
                     ReST.linebreak
                     + " " * (len("".join(self.list_item_labels)) + len(self.list_item_labels))
+                    + anchor
                     + self.open_children(elem)
                 )
             elif self.last_closed and self.last_closed == "p":
@@ -653,15 +686,16 @@ class Converter:
                 ret = (
                     "\n"
                     + " " * (len("".join(self.list_item_labels)) + len(self.list_item_labels))
+                    + anchor
                     + self.open_children(elem)
                 )
             else:
-                ret = self.open_children(elem)
+                ret = anchor + self.open_children(elem)
             if not self.delete_newlines:
                 ret += "\n"
         else:
             self.status.append("p")
-            ret = self.open_children(elem)
+            ret = anchor + self.open_children(elem)
         self.status.pop()
         return ret
 
@@ -702,12 +736,7 @@ class Converter:
         return "\n\n" + ReST.separator + "\n\n"
 
     def open_moinpage_span(self, elem):
-        baseline_shift = elem.get(moin_page.baseline_shift, "")
-        if baseline_shift == "super":
-            return "\\ :sup:`{}`\\ ".format("".join(elem.itertext()))
-        if baseline_shift == "sub":
-            return "\\ :sub:`{}`\\ ".format("".join(elem.itertext()))
-        id = elem.get(moin_page.id, "")
+        id = elem.get(xml.id, "")
         if id:
             self.headings.append(id)
             return f"\n.. _{id}:\n"
@@ -715,6 +744,12 @@ class Converter:
 
     def open_moinpage_strong(self, elem):
         return ReST.strong + self.open_children(elem) + ReST.strong
+
+    def open_moinpage_sub(self, elem):
+        return f'\\ :sub:`{"".join(elem.itertext())}`\\ '
+
+    def open_moinpage_sup(self, elem):
+        return f'\\ :sup:`{"".join(elem.itertext())}`\\ '
 
     def open_moinpage_table(self, elem):
         self.table_tableclass = elem.attrib.get("class", "")
